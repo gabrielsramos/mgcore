@@ -1,5 +1,8 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+#if MG_INTERFACE_INSPECTION
+using mgcore.Inspection;
+#endif
 
 namespace mgcore.Rendering;
 
@@ -11,14 +14,31 @@ public class Renderer
 {
     private readonly SpriteBatch _spriteBatch;
 
-    private Texture2D _pixelTexture;
+#if MG_INTERFACE_INSPECTION
+    private readonly Texture2D _pixelTexture;
+#endif
 
     public Renderer(GraphicsDevice graphicsDevice)
     {
         _spriteBatch = new SpriteBatch(graphicsDevice);
         
+#if MG_INTERFACE_INSPECTION
         _pixelTexture = new Texture2D(graphicsDevice, 1, 1);
         _pixelTexture.SetData(new[] { Color.White });
+#endif
+    }
+
+    public void DrawScene(RenderScene scene)
+    {
+        ArgumentNullException.ThrowIfNull(scene);
+        scene.ValidateRoots();
+        DrawWorld(scene.WorldRoots, scene.WorldTransform);
+        DrawUI(scene.UIRoots);
+#if MG_INTERFACE_INSPECTION
+        scene.PublishInspection();
+        if (scene.GetInspectionSelection() is { } selection)
+            DrawInspectionHighlight(EntityHighlight.Bounds(selection.Entity), selection.IsUI ? Matrix.Identity : scene.WorldTransform);
+#endif
     }
 
     public void DrawWorld(IEnumerable<RenderEntity> entities, Matrix? transformMatrix)
@@ -68,10 +88,7 @@ public class Renderer
         var origin = entity.Origin
             ?? new Vector2(source.Width / 2f, source.Height / 2f);
         
-#if FALSE
-        DrawBorder(new Rectangle(0, 0, source.Width, source.Height), Color.Red,
-            worldPosition: entity.WorldPosition - origin);
-#endif
+
         
         _spriteBatch.Draw(
             entity.Texture,
@@ -85,25 +102,21 @@ public class Renderer
             entity.LayerDepth);
     }
     
-    private void DrawBorder(Rectangle r, Color c, int thickness = 1, Vector2? worldPosition = null)
+#if MG_INTERFACE_INSPECTION
+    private void DrawInspectionHighlight(HighlightBounds bounds, Matrix transform)
     {
-        // Screen-space top-left corner of the rectangle.
-        var position = worldPosition ?? new Vector2(r.X, r.Y);
-
-        // The 1x1 pixel texture is stretched via the destination-rectangle overload.
-        void DrawRect(float offsetX, float offsetY, int width, int height) =>
-            _spriteBatch.Draw(
-                _pixelTexture,
-                new Rectangle(
-                    (int)(position.X + offsetX),
-                    (int)(position.Y + offsetY),
-                    width,
-                    height),
-                c);
-
-        DrawRect(0, 0, r.Width, thickness);                    // top
-        DrawRect(0, r.Height - thickness, r.Width, thickness); // bottom
-        DrawRect(0, 0, thickness, r.Height);                   // left
-        DrawRect(r.Width - thickness, 0, thickness, r.Height); // right
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp,
+            null, null, null, transform);
+        void Line(float x, float y, float width, float height) =>
+            _spriteBatch.Draw(_pixelTexture, new Vector2(x, y), null, Color.Red, 0,
+                Vector2.Zero, new Vector2(width, height), SpriteEffects.None, 0);
+        var thickness = Math.Min(2f, Math.Min(bounds.Width, bounds.Height));
+        Line(bounds.X, bounds.Y, bounds.Width, thickness);
+        Line(bounds.X, bounds.Y + bounds.Height - thickness, bounds.Width, thickness);
+        Line(bounds.X, bounds.Y, thickness, bounds.Height);
+        Line(bounds.X + bounds.Width - thickness, bounds.Y, thickness, bounds.Height);
+        _spriteBatch.End();
     }
+#endif
 }

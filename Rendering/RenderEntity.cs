@@ -12,9 +12,11 @@ namespace mgcore.Rendering;
 public class RenderEntity
 {
     private readonly List<RenderEntity> _children = new();
+    public Guid Id { get; } = Guid.NewGuid();
+    public string? DebugName { get; set; }
 
     public RenderEntity? Parent { get; private set; }
-    public IReadOnlyList<RenderEntity> Children => _children;
+    public IReadOnlyList<RenderEntity> Children => _children.AsReadOnly();
 
     public Vector2 Position { get; set; }
 
@@ -36,6 +38,10 @@ public class RenderEntity
 
     public void AddChild(RenderEntity child)
     {
+        ArgumentNullException.ThrowIfNull(child);
+        for (var ancestor = this; ancestor is not null; ancestor = ancestor.Parent)
+            if (ancestor == child)
+                throw new ArgumentException("Cannot create an entity cycle.", nameof(child));
         if (child == this)
             throw new ArgumentException("Cannot add an entity as its own child.", nameof(child));
         if (child.Parent == this)
@@ -58,3 +64,5 @@ public class RenderEntity
         _children.Clear();
     }
 }
+
+

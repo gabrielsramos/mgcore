@@ -1,0 +1,100 @@
+using Microsoft.Xna.Framework;
+#if MG_INTERFACE_INSPECTION
+using mgcore.Inspection;
+#endif
+
+namespace mgcore.Rendering;
+
+/// <summary>Game-thread-owned roots. Descendants belong to the scene through their roots.</summary>
+public sealed class RenderScene : IDisposable
+{
+#if MG_INTERFACE_INSPECTION
+    private SceneInspectionBridge? _inspection;
+    private bool _inspectionInitialized;
+#endif
+    private bool _disposed;
+
+    private readonly List<RenderEntity> _worldRoots = new();
+    private readonly List<RenderEntity> _uiRoots = new();
+    public IReadOnlyList<RenderEntity> WorldRoots => _worldRoots.AsReadOnly();
+    public IReadOnlyList<RenderEntity> UIRoots => _uiRoots.AsReadOnly();
+    public Matrix WorldTransform { get; set; } = Matrix.Identity;
+
+    public void AddWorld(RenderEntity root) => Add(root, _worldRoots);
+    public void AddUI(RenderEntity root) => Add(root, _uiRoots);
+    private void Add(RenderEntity root, List<RenderEntity> roots)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(root);
+        if (root.Parent is not null)
+            throw new ArgumentException("Only parentless entities can be scene roots.", nameof(root));
+        if (_worldRoots.Contains(root) || _uiRoots.Contains(root))
+            throw new ArgumentException("Entity is already a root in this scene.", nameof(root));
+        roots.Add(root);
+    }
+    public bool Remove(RenderEntity root)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _worldRoots.Remove(root) || _uiRoots.Remove(root);
+    }
+    public void Clear()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _worldRoots.Clear();
+        _uiRoots.Clear();
+    }
+
+#if MG_INTERFACE_INSPECTION
+    internal (RenderEntity Entity, bool IsUI)? GetInspectionSelection()
+    {
+        var id = _inspection?.SelectedEntityId;
+        if (id is null) return null;
+        RenderEntity? Find(IEnumerable<RenderEntity> entities)
+        {
+            foreach (var entity in entities)
+            {
+                if (entity.Id == id) return entity;
+                if (Find(entity.Children) is { } child) return child;
+            }
+            return null;
+        }
+        if (Find(_worldRoots) is { } world) return (world, false);
+        if (Find(_uiRoots) is { } ui) return (ui, true);
+        return null;
+    }
+
+    // Called by the renderer on the game thread after a successful scene draw.
+    internal void PublishInspection()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_inspectionInitialized)
+        {
+            _inspection = SceneInspectionBridge.FromEnvironment();
+            _inspectionInitialized = true;
+        }
+        _inspection?.Publish(this);
+    }
+
+#endif
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+#if MG_INTERFACE_INSPECTION
+        _inspection?.Dispose();
+        _inspection = null;
+#endif
+    }
+
+    internal void ValidateRoots()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_worldRoots.Concat(_uiRoots).Any(root => root.Parent is not null))
+            throw new InvalidOperationException("Remove a scene root before making it a child.");
+    }
+}
+
+
+
+

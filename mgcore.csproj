@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <TargetFramework>net10.0</TargetFramework>
@@ -6,8 +6,17 @@
         <Nullable>enable</Nullable>
     </PropertyGroup>
 
+    <!-- Opt-in from the host; Release builds always omit inspection. -->
+    <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(MGInterfaceInspection)' == 'true'">
+        <DefineConstants>$(DefineConstants);MG_INTERFACE_INSPECTION</DefineConstants>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(Configuration)' != 'Debug' or '$(MGInterfaceInspection)' != 'true'">
+        <Compile Remove="Inspection/**/*.cs" />
+    </ItemGroup>
+
     <ItemGroup>
       <PackageReference Include="MonoGame.Framework.DesktopGL" Version="3.8.5" />
     </ItemGroup>
 
 </Project>
+
