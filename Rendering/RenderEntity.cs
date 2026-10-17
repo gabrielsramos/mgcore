@@ -24,6 +24,13 @@ public class RenderEntity
     public Vector2 WorldPosition =>
         Parent is null ? Position : Parent.WorldPosition + Position;
 
+    /// <summary>
+    /// Optional bounds relative to WorldPosition that clip all descendants, but not
+    /// this entity's own sprite. Null disables clipping; nonpositive dimensions hide
+    /// descendants. Nested clips intersect. Independent of the sprite's Origin.
+    /// </summary>
+    public Rectangle? ClipRectangle { get; set; }
+
     public Texture2D? Texture { get; set; }
     public Rectangle? SourceRectangle { get; set; }
     public Color Color { get; set; } = Color.White;

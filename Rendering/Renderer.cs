@@ -13,6 +13,11 @@ namespace mgcore.Rendering;
 public class Renderer
 {
     private readonly SpriteBatch _spriteBatch;
+    private readonly RasterizerState _clipRasterizer = new()
+    {
+        ScissorTestEnable = true,
+        CullMode = CullMode.None
+    };
 
 #if MG_INTERFACE_INSPECTION
     private readonly Texture2D _pixelTexture;
@@ -42,42 +47,96 @@ public class Renderer
     }
 
     public void DrawWorld(IEnumerable<RenderEntity> entities, Matrix? transformMatrix)
-    {
-        _spriteBatch.Begin(
-            SpriteSortMode.Deferred,
-            BlendState.AlphaBlend,
-            SamplerState.PointClamp,
-            null,
-            null,
-            null,
-            transformMatrix);
-        DrawTree(entities);
-        _spriteBatch.End();
-    }
+        => DrawTree(entities, transformMatrix ?? Matrix.Identity);
 
     public void DrawUI(IEnumerable<RenderEntity> entities)
-    {
-        _spriteBatch.Begin(
-            SpriteSortMode.Deferred,
-            BlendState.AlphaBlend,
-            SamplerState.PointClamp,
-            null,
-            null,
-            null,
-            null);
-        DrawTree(entities);
-        _spriteBatch.End();
-    }
+        => DrawTree(entities, Matrix.Identity);
 
-    private void DrawTree(IEnumerable<RenderEntity> entities)
+    private void DrawTree(IEnumerable<RenderEntity> entities, Matrix transform)
     {
-        foreach (var entity in entities)
+        var device = _spriteBatch.GraphicsDevice;
+        var previousScissor = device.ScissorRectangle;
+        var previousRasterizer = device.RasterizerState;
+        var viewport = device.Viewport.Bounds;
+        Rectangle? batchClip = null;
+        var batchOpen = false;
+
+        void Flush()
         {
-            DrawEntity(entity);
-            DrawTree(entity.Children);
+            if (!batchOpen) return;
+            batchOpen = false;
+            _spriteBatch.End();
+        }
+
+        void EnsureBatch(Rectangle? clip)
+        {
+            if (batchOpen && batchClip == clip) return;
+            Flush();
+            device.ScissorRectangle = clip ?? viewport;
+            _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend,
+                SamplerState.PointClamp, null, clip.HasValue ? _clipRasterizer : null,
+                null, transform);
+            batchClip = clip;
+            batchOpen = true;
+        }
+
+        Rectangle ScreenClip(RenderEntity entity, Rectangle local, Rectangle parentClip)
+        {
+            if (local.Width <= 0 || local.Height <= 0) return Rectangle.Empty;
+            // Scissor rectangles cannot represent rotation, shear or perspective.
+            if (transform.M12 != 0 || transform.M21 != 0 ||
+                transform.M14 != 0 || transform.M24 != 0 || transform.M44 != 1)
+                throw new NotSupportedException(
+                    "Entity clipping supports camera translation and axis-aligned scaling only.");
+
+            var position = entity.WorldPosition;
+            var first = Vector2.Transform(position + new Vector2(local.X, local.Y), transform);
+            var last = Vector2.Transform(position + new Vector2(
+                (float)local.X + local.Width, (float)local.Y + local.Height), transform);
+            // Round outward and clamp before converting to integer screen coordinates.
+            var left = MathF.Max(parentClip.Left, MathF.Floor(MathF.Min(first.X, last.X) + viewport.X));
+            var top = MathF.Max(parentClip.Top, MathF.Floor(MathF.Min(first.Y, last.Y) + viewport.Y));
+            var right = MathF.Min(parentClip.Right, MathF.Ceiling(MathF.Max(first.X, last.X) + viewport.X));
+            var bottom = MathF.Min(parentClip.Bottom, MathF.Ceiling(MathF.Max(first.Y, last.Y) + viewport.Y));
+            if (!(right > left && bottom > top)) return Rectangle.Empty;
+            return new Rectangle((int)left, (int)top, (int)(right - left), (int)(bottom - top));
+        }
+
+        void Visit(IEnumerable<RenderEntity> nodes, Rectangle? inheritedClip)
+        {
+            foreach (var entity in nodes)
+            {
+                if (entity.Texture is not null)
+                {
+                    EnsureBatch(inheritedClip);
+                    DrawEntity(entity);
+                }
+
+                var childClip = inheritedClip;
+                if (entity.ClipRectangle is { } local)
+                {
+                    childClip = ScreenClip(entity, local, inheritedClip ?? viewport);
+                    if (childClip.Value.Width <= 0 || childClip.Value.Height <= 0)
+                        continue;
+                }
+                Visit(entity.Children, childClip);
+            }
+        }
+
+        try
+        {
+            Visit(entities, null);
+        }
+        finally
+        {
+            try { Flush(); }
+            finally
+            {
+                device.ScissorRectangle = previousScissor;
+                device.RasterizerState = previousRasterizer;
+            }
         }
     }
-
     private void DrawEntity(RenderEntity entity)
     {
         if (entity.Texture is null)
