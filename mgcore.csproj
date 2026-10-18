@@ -6,12 +6,9 @@
         <Nullable>enable</Nullable>
     </PropertyGroup>
 
-    <!-- Opt-in from the host; Release builds always omit inspection. -->
-    <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(MGInterfaceInspection)' == 'true'">
-        <DefineConstants>$(DefineConstants);MG_INTERFACE_INSPECTION</DefineConstants>
-    </PropertyGroup>
-    <ItemGroup Condition="'$(Configuration)' != 'Debug' or '$(MGInterfaceInspection)' != 'true'">
-        <Compile Remove="Inspection/**/*.cs" />
+    <!-- Debug includes editor tools; Release builds always omit them. -->
+    <ItemGroup Condition="'$(Configuration)' != 'Debug'">
+        <Compile Remove="**/*.editor.cs" />
     </ItemGroup>
 
     <ItemGroup>
@@ -19,4 +16,9 @@
     </ItemGroup>
 
 </Project>
+
+
+
+
+
 

@@ -13,6 +13,14 @@ internal sealed class SceneInspectionBridge : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Channel<byte[]> _pending = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
     { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = true });
+    private readonly Channel<byte[]> _catalogs = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
+    { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = true });
+    private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+    { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = false });
+    private readonly Action? _loadWindows;
+    private readonly Action<long, string, string>? _invokeButton;
+    private readonly Action<long, string, string, bool>? _setCheckbox;
+    internal static SceneInspectionBridge? Hosted { get; set; }
     private readonly Task _sender;
     private readonly TimeSpan _interval;
     private long _lastPublished;
@@ -24,20 +32,40 @@ internal sealed class SceneInspectionBridge : IDisposable
     private Guid? _selectedEntityId;
     internal Guid? SelectedEntityId { get { lock (_selectionLock) return _selectedEntityId; } }
 
-    public SceneInspectionBridge(string pipeName, TimeSpan? interval = null)
+    public SceneInspectionBridge(string pipeName, TimeSpan? interval = null, Action? loadWindows = null, Action<long, string, string>? invokeButton = null, Action<long, string, string, bool>? setCheckbox = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
         if (pipeName.IndexOfAny(['\\', '/']) >= 0)
             throw new ArgumentException("Supply a pipe name, not a path.", nameof(pipeName));
+        _loadWindows = loadWindows;
+        _invokeButton = invokeButton;
+        _setCheckbox = setCheckbox;
         _interval = interval ?? TimeSpan.FromMilliseconds(100);
         if (_interval <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(interval));
         _sender = Task.Run(() => SendAsync(pipeName));
     }
 
-    public static SceneInspectionBridge? FromEnvironment()
+    public static SceneInspectionBridge? FromEnvironment(Action? loadWindows = null, Action<long, string, string>? invokeButton = null, Action<long, string, string, bool>? setCheckbox = null)
     {
         var name = Environment.GetEnvironmentVariable(PipeEnvironmentVariable);
-        return string.IsNullOrWhiteSpace(name) ? null : new SceneInspectionBridge(name);
+        return string.IsNullOrWhiteSpace(name) ? null : new SceneInspectionBridge(name, loadWindows: loadWindows, invokeButton: invokeButton, setCheckbox: setCheckbox);
+    }
+
+    internal void PublishWindows(DebugWindowCatalog catalog)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new {
+            version = ProtocolVersion, type = "debugWindows", revision = catalog.Revision,
+            windows = catalog.Windows, errors = catalog.Errors
+        }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        if (bytes.Length >= 8 * 1024 * 1024)
+        {
+            bytes = JsonSerializer.SerializeToUtf8Bytes(new {
+                version = ProtocolVersion, type = "debugWindows", revision = catalog.Revision,
+                windows = Array.Empty<object>(), errors = new[] { "Window catalog exceeds 8 MiB." }
+            });
+        }
+        _catalogs.Writer.TryWrite(bytes);
+        _wake.Writer.TryWrite(true);
     }
 
     public void Publish(RenderScene scene)
@@ -76,6 +104,7 @@ internal sealed class SceneInspectionBridge : IDisposable
         // Bound the wire frame to the receiver's limit (8 MiB including newline).
         if (bytes.Length >= 8 * 1024 * 1024) throw new InvalidOperationException("Scene snapshot exceeds 8 MiB.");
         _pending.Writer.TryWrite(bytes);
+        _wake.Writer.TryWrite(true);
         _lastPublished = now;
     }
 
@@ -106,6 +135,7 @@ internal sealed class SceneInspectionBridge : IDisposable
                     _connected = false;
                     lock (_selectionLock) _selectedEntityId = null;
                     while (_pending.Reader.TryRead(out _)) { }
+                    while (_catalogs.Reader.TryRead(out _)) { }
                 }
             }
         }
@@ -116,15 +146,21 @@ internal sealed class SceneInspectionBridge : IDisposable
 
     private async Task WriteSnapshotsAsync(NamedPipeServerStream pipe, CancellationToken token)
     {
-        while (await _pending.Reader.WaitToReadAsync(token))
+        while (await _wake.Reader.WaitToReadAsync(token))
         {
-            if (!_pending.Reader.TryRead(out var bytes)) continue;
-            await pipe.WriteAsync(bytes, token);
-            await pipe.WriteAsync(new byte[] { 10 }, token);
-            await pipe.FlushAsync(token);
+            while (_wake.Reader.TryRead(out _)) { }
+            // Catalogs have a separate slot so frequent scene frames cannot discard a response.
+            if (_catalogs.Reader.TryRead(out var catalog)) await WriteFrameAsync(pipe, catalog, token);
+            if (_pending.Reader.TryRead(out var scene)) await WriteFrameAsync(pipe, scene, token);
         }
     }
 
+    private static async Task WriteFrameAsync(NamedPipeServerStream pipe, byte[] bytes, CancellationToken token)
+    {
+        await pipe.WriteAsync(bytes, token);
+        await pipe.WriteAsync(new byte[] { 10 }, token);
+        await pipe.FlushAsync(token);
+    }
     private async Task ReadCommandsAsync(NamedPipeServerStream pipe, CancellationToken token)
     {
         var buffer = new byte[256];
@@ -144,6 +180,25 @@ internal sealed class SceneInspectionBridge : IDisposable
                 {
                     using var document = JsonDocument.Parse(frame.ToArray());
                     var command = document.RootElement;
+                    if (command.ValueKind == JsonValueKind.Object &&
+                        command.TryGetProperty("version", out var checkVersion) && checkVersion.ValueKind == JsonValueKind.Number && checkVersion.TryGetInt32(out var cv) && cv == ProtocolVersion &&
+                        command.TryGetProperty("type", out var checkType) && checkType.ValueKind == JsonValueKind.String && checkType.GetString() == "setDebugCheckbox" &&
+                        command.TryGetProperty("revision", out var checkRevision) && checkRevision.ValueKind == JsonValueKind.Number && checkRevision.TryGetInt64(out var cr) && cr >= 0 &&
+                        command.TryGetProperty("windowId", out var checkWindow) && checkWindow.ValueKind == JsonValueKind.String &&
+                        command.TryGetProperty("controlId", out var checkControl) && checkControl.ValueKind == JsonValueKind.String &&
+                        command.TryGetProperty("value", out var checkValue) && checkValue.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        _setCheckbox?.Invoke(cr, checkWindow.GetString()!, checkControl.GetString()!, checkValue.GetBoolean());
+                    if (command.ValueKind == JsonValueKind.Object &&
+                        command.TryGetProperty("version", out var buttonVersion) && buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out var bv) && bv == ProtocolVersion &&
+                        command.TryGetProperty("type", out var buttonType) && buttonType.ValueKind == JsonValueKind.String && buttonType.GetString() == "invokeDebugButton" &&
+                        command.TryGetProperty("revision", out var revision) && revision.ValueKind == JsonValueKind.Number && revision.TryGetInt64(out var r) && r >= 0 &&
+                        command.TryGetProperty("windowId", out var windowId) && windowId.ValueKind == JsonValueKind.String &&
+                        command.TryGetProperty("controlId", out var controlId) && controlId.ValueKind == JsonValueKind.String)
+                        _invokeButton?.Invoke(r, windowId.GetString()!, controlId.GetString()!);
+                    if (command.ValueKind == JsonValueKind.Object &&
+                        command.TryGetProperty("version", out var loadVersion) && loadVersion.ValueKind == JsonValueKind.Number && loadVersion.TryGetInt32(out var rv) && rv == ProtocolVersion &&
+                        command.TryGetProperty("type", out var loadType) && loadType.ValueKind == JsonValueKind.String && loadType.GetString() == "loadDebugWindows")
+                        _loadWindows?.Invoke();
                     if (command.ValueKind == JsonValueKind.Object &&
                         command.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var v) && v == ProtocolVersion &&
                         command.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "selectEntity" &&
@@ -165,10 +220,16 @@ internal sealed class SceneInspectionBridge : IDisposable
         _disposed = true;
         _stop.Cancel();
         _pending.Writer.TryComplete();
+        _catalogs.Writer.TryComplete();
+        _wake.Writer.TryComplete();
         try { _sender.GetAwaiter().GetResult(); }
         finally { _stop.Dispose(); }
     }
 }
+
+
+
+
 
 
 

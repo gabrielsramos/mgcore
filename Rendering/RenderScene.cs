@@ -1,5 +1,5 @@
 using Microsoft.Xna.Framework;
-#if MG_INTERFACE_INSPECTION
+#if DEBUG
 using mgcore.Inspection;
 #endif
 
@@ -8,9 +8,10 @@ namespace mgcore.Rendering;
 /// <summary>Game-thread-owned roots. Descendants belong to the scene through their roots.</summary>
 public sealed class RenderScene : IDisposable
 {
-#if MG_INTERFACE_INSPECTION
+#if DEBUG
     private SceneInspectionBridge? _inspection;
     private bool _inspectionInitialized;
+    private bool _ownsInspection;
 #endif
     private bool _disposed;
 
@@ -44,7 +45,7 @@ public sealed class RenderScene : IDisposable
         _uiRoots.Clear();
     }
 
-#if MG_INTERFACE_INSPECTION
+#if DEBUG
     internal (RenderEntity Entity, bool IsUI)? GetInspectionSelection()
     {
         var id = _inspection?.SelectedEntityId;
@@ -69,7 +70,8 @@ public sealed class RenderScene : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_inspectionInitialized)
         {
-            _inspection = SceneInspectionBridge.FromEnvironment();
+            _inspection = SceneInspectionBridge.Hosted ?? SceneInspectionBridge.FromEnvironment();
+            _ownsInspection = _inspection is not null && !ReferenceEquals(_inspection, SceneInspectionBridge.Hosted);
             _inspectionInitialized = true;
         }
         _inspection?.Publish(this);
@@ -81,8 +83,8 @@ public sealed class RenderScene : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-#if MG_INTERFACE_INSPECTION
-        _inspection?.Dispose();
+#if DEBUG
+        if (_ownsInspection) _inspection?.Dispose();
         _inspection = null;
 #endif
     }
@@ -94,6 +96,8 @@ public sealed class RenderScene : IDisposable
             throw new InvalidOperationException("Remove a scene root before making it a child.");
     }
 }
+
+
 
 
 

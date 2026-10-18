@@ -1,6 +1,6 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
-#if MG_INTERFACE_INSPECTION
+#if DEBUG
 using mgcore.Inspection;
 #endif
 
@@ -19,7 +19,7 @@ public class Renderer
         CullMode = CullMode.None
     };
 
-#if MG_INTERFACE_INSPECTION
+#if DEBUG
     private readonly Texture2D _pixelTexture;
 #endif
 
@@ -27,7 +27,7 @@ public class Renderer
     {
         _spriteBatch = new SpriteBatch(graphicsDevice);
         
-#if MG_INTERFACE_INSPECTION
+#if DEBUG
         _pixelTexture = new Texture2D(graphicsDevice, 1, 1);
         _pixelTexture.SetData(new[] { Color.White });
 #endif
@@ -39,7 +39,7 @@ public class Renderer
         scene.ValidateRoots();
         DrawWorld(scene.WorldRoots, scene.WorldTransform);
         DrawUI(scene.UIRoots);
-#if MG_INTERFACE_INSPECTION
+#if DEBUG
         scene.PublishInspection();
         if (scene.GetInspectionSelection() is { } selection)
             DrawInspectionHighlight(EntityHighlight.Bounds(selection.Entity), selection.IsUI ? Matrix.Identity : scene.WorldTransform);
@@ -161,7 +161,7 @@ public class Renderer
             entity.LayerDepth);
     }
     
-#if MG_INTERFACE_INSPECTION
+#if DEBUG
     private void DrawInspectionHighlight(HighlightBounds bounds, Matrix transform)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
@@ -179,3 +179,4 @@ public class Renderer
     }
 #endif
 }
+
