@@ -9,7 +9,8 @@ namespace mgcore.Inspection;
 internal sealed class SceneInspectionBridge : IDisposable
 {
     public const string PipeEnvironmentVariable = "MG_INTERFACE_INSPECTION_PIPE";
-    public const int ProtocolVersion = 1;
+    // Version 2: each debug window carries its own revision and a dynamic flag.
+    public const int ProtocolVersion = 2;
     private readonly CancellationTokenSource _stop = new();
     private readonly Channel<byte[]> _pending = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
     { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = true });

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.Xna.Framework;
 
 namespace mgcore.Inspection;
@@ -7,6 +9,10 @@ internal sealed class DebugRuntime : GameComponent
 {
     private const int Capacity = 256;
     private const int CommandsPerUpdate = 32;
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromMilliseconds(50);
+    // Window IDs asked to refresh from any thread; a set, so repeated requests combine.
+    private readonly ConcurrentDictionary<string, byte> _refreshRequests = new(StringComparer.Ordinal);
+    private long _lastRefresh;
     private readonly object _gate = new();
     private readonly Queue<Action<DebugContext>> _commands = new();
     private readonly DebugContext _context;
@@ -21,6 +27,7 @@ internal sealed class DebugRuntime : GameComponent
             throw new InvalidOperationException("Only one inspected game host can run at a time.");
         _context = new DebugContext(game);
         game.Services.AddService<DebugContext>(_context);
+        _context.SetRefreshHandler(type => _refreshRequests.TryAdd(type.FullName!, 0));
         _bridge = SceneInspectionBridge.FromEnvironment(() =>
         {
             if (!TryEnqueue(context =>
@@ -36,8 +43,10 @@ internal sealed class DebugRuntime : GameComponent
         {
             if (!TryEnqueue(_ =>
             {
-                if (!Windows.Invoke(revision, windowId, controlId))
-                    Console.Error.WriteLine("[mgcore debug] Button rejected: stale catalog or unknown control.");
+                if (!Windows.Invoke(revision, windowId, controlId, out var changed))
+                    Console.Error.WriteLine("[mgcore debug] Button rejected: stale window or unknown control.");
+                else if (changed)
+                    _bridge?.PublishWindows(Windows);
             })) Console.Error.WriteLine("[mgcore debug] Button rejected: command queue unavailable.");
         }, (revision, windowId, controlId, value) =>
         {
@@ -46,7 +55,7 @@ internal sealed class DebugRuntime : GameComponent
                 try
                 {
                     if (!Windows.SetCheckbox(revision, windowId, controlId, value))
-                        Console.Error.WriteLine("[mgcore debug] Checkbox rejected: stale catalog or unknown control.");
+                        Console.Error.WriteLine("[mgcore debug] Checkbox rejected: stale window or unknown control.");
                 }
                 finally { _bridge?.PublishWindows(Windows); }
             })) Console.Error.WriteLine("[mgcore debug] Checkbox rejected: command queue unavailable.");
@@ -81,7 +90,24 @@ internal sealed class DebugRuntime : GameComponent
                 Console.Error.WriteLine($"[mgcore debug] Command failed: {error}");
             }
         }
+        RefreshDynamicWindows();
         base.Update(gameTime);
+    }
+
+    private void RefreshDynamicWindows()
+    {
+        foreach (var id in _refreshRequests.Keys)
+            if (_refreshRequests.TryRemove(id, out _)) Windows.RequestRefresh(id);
+        if (!Windows.HasPendingRefresh || Stopwatch.GetElapsedTime(_lastRefresh) < RefreshInterval) return;
+        _lastRefresh = Stopwatch.GetTimestamp();
+        try
+        {
+            if (Windows.RebuildPending()) _bridge?.PublishWindows(Windows);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"[mgcore debug] Window refresh failed: {error}");
+        }
     }
 
     protected override void Dispose(bool disposing)
@@ -98,6 +124,7 @@ internal sealed class DebugRuntime : GameComponent
             if (ReferenceEquals(SceneInspectionBridge.Hosted, _bridge))
                 SceneInspectionBridge.Hosted = null;
             _bridge?.Dispose();
+            _refreshRequests.Clear();
             Windows.Clear();
             _context.Invalidate();
         }

@@ -5,6 +5,12 @@ public sealed class DebugWindowAttribute(string title) : Attribute
 {
     public string Title { get; } = string.IsNullOrWhiteSpace(title)
         ? throw new ArgumentException("A window title is required.", nameof(title)) : title;
+
+    /// <summary>
+    /// Rebuilt after its own buttons and checkboxes run, and when game code calls
+    /// <see cref="DebugContext.Refresh{T}"/>. Other windows are built once per run.
+    /// </summary>
+    public bool Dynamic { get; set; }
 }
 
 /// <summary>Implement on a public class with a public parameterless constructor.</summary>
@@ -17,7 +23,9 @@ public sealed record DebugElementDefinition(
     string Id, string Type, string Text, bool? Value = null,
     float? FontSize = null, string? Color = null, float? Size = null,
     float? Gap = null, IReadOnlyList<DebugElementDefinition>? Children = null);
-public sealed record DebugWindowDefinition(string Id, string Title, IReadOnlyList<DebugElementDefinition> Elements);
+/// <summary>Revision changes each time this window is built; commands carry it to reject stale clicks.</summary>
+public sealed record DebugWindowDefinition(string Id, string Title, long Revision, bool Dynamic,
+    IReadOnlyList<DebugElementDefinition> Elements);
 
 /// <summary>Builds an ordered snapshot. IDs are unique across the entire window, including rows.</summary>
 public sealed class DebugWindowBuilder
@@ -101,9 +109,11 @@ public sealed class DebugWindowBuilder
             throw new ArgumentOutOfRangeException(name, $"Expected a finite value between {minimum} and {maximum}.");
     }
 
-    internal (DebugWindowDefinition Definition, Dictionary<string, Action> Actions, Dictionary<string, Action<bool>> Checkboxes) Finish(string id, string title)
+    internal (DebugWindowDefinition Definition, Dictionary<string, Action> Actions, Dictionary<string, Action<bool>> Checkboxes) Finish(
+        string id, string title, long revision, bool dynamic)
     {
         _finished = true;
-        return (new(id, title, Array.AsReadOnly(_elements.ToArray())), new(_actions, StringComparer.Ordinal), new(_checkboxes, StringComparer.Ordinal));
+        return (new(id, title, revision, dynamic, Array.AsReadOnly(_elements.ToArray())),
+            new(_actions, StringComparer.Ordinal), new(_checkboxes, StringComparer.Ordinal));
     }
 }

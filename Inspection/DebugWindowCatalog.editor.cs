@@ -2,21 +2,50 @@ using System.Reflection;
 
 namespace mgcore.Inspection;
 
-/// <summary>Game-thread-owned catalog. Discovery occurs once per game run; control changes update the cached schema.</summary>
+/// <summary>
+/// Game-thread-owned catalog. Discovery occurs once per game run. Each window has its own
+/// revision, so rebuilding a dynamic window never invalidates clicks in the others.
+/// </summary>
 internal sealed class DebugWindowCatalog
 {
-    private Dictionary<string, Dictionary<string, Action>> _actions = new(StringComparer.Ordinal);
-    private Dictionary<string, Dictionary<string, Action<bool>>> _checkboxes = new(StringComparer.Ordinal);
-    internal IReadOnlyList<DebugWindowDefinition> Windows { get; private set; } = Array.Empty<DebugWindowDefinition>();
-    internal IReadOnlyList<string> Errors { get; private set; } = Array.Empty<string>();
+    private sealed class Entry(string id, string title, bool dynamic, IDebugWindow instance)
+    {
+        public string Id { get; } = id;
+        public string Title { get; } = title;
+        public bool Dynamic { get; } = dynamic;
+        public IDebugWindow Instance { get; } = instance;
+        public DebugWindowDefinition Definition { get; set; } = null!;
+        public Dictionary<string, Action> Actions { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, Action<bool>> Checkboxes { get; set; } = new(StringComparer.Ordinal);
+        public string? BuildError { get; set; }
+    }
+
+    private readonly List<Entry> _entries = new();
+    private readonly HashSet<string> _dirty = new(StringComparer.Ordinal);
+    private List<string> _discoveryErrors = new();
+    private DebugContext? _context;
+    // Shared by all windows so a revision is never reused, even across rediscovery.
+    private long _nextWindowRevision;
+    // Set when a rebuild error first appears, so the catalog is resent to show it.
+    private bool _errorsChanged;
+
+    internal IReadOnlyList<DebugWindowDefinition> Windows => _entries.Select(e => e.Definition).ToArray();
+
+    internal IReadOnlyList<string> Errors => _discoveryErrors
+        .Concat(_entries.Where(e => e.BuildError is not null).Select(e => $"{e.Id}: {e.BuildError}"))
+        .ToArray();
+
+    /// <summary>Changes only when windows are discovered or cleared.</summary>
     internal long Revision { get; private set; }
+
+    internal bool HasPendingRefresh => _dirty.Count > 0;
 
     internal void Refresh(Assembly assembly, DebugContext context)
     {
-        var windows = new List<DebugWindowDefinition>();
+        _entries.Clear();
+        _dirty.Clear();
+        _context = context;
         var errors = new List<string>();
-        var actions = new Dictionary<string, Dictionary<string, Action>>(StringComparer.Ordinal);
-        var checkboxes = new Dictionary<string, Dictionary<string, Action<bool>>>(StringComparer.Ordinal);
         IEnumerable<Type> types;
         try { types = assembly.GetTypes(); }
         catch (ReflectionTypeLoadException error)
@@ -33,48 +62,116 @@ internal sealed class DebugWindowCatalog
                 if (!type.IsVisible || type.IsAbstract || type.ContainsGenericParameters ||
                     !typeof(IDebugWindow).IsAssignableFrom(type) || type.GetConstructor(Type.EmptyTypes) is null)
                     throw new InvalidOperationException("Expected a public, concrete IDebugWindow with a public parameterless constructor.");
-                var window = (IDebugWindow)Activator.CreateInstance(type)!;
-                var builder = new DebugWindowBuilder();
-                window.Build(builder, context);
-                var id = type.FullName!;
-                var built = builder.Finish(id, attribute.Title);
-                windows.Add(built.Definition);
-                actions.Add(id, built.Actions);
-                checkboxes.Add(id, built.Checkboxes);
+                var entry = new Entry(type.FullName!, attribute.Title, attribute.Dynamic,
+                    (IDebugWindow)Activator.CreateInstance(type)!);
+                Build(entry);
+                _entries.Add(entry);
             }
             catch (Exception error)
             {
                 errors.Add($"{type.FullName}: {error.GetBaseException().Message}");
             }
         }
-        _actions = actions;
-        _checkboxes = checkboxes;
-        Windows = windows.AsReadOnly();
-        Errors = errors.AsReadOnly();
+        _discoveryErrors = errors;
         Revision++;
     }
 
-    // Revision prevents clicks from an old schema invoking newly replaced callbacks.
-    internal bool Invoke(long revision, string windowId, string controlId)
+    /// <summary>Queues a rebuild of a dynamic window; applied by <see cref="RebuildPending"/>.</summary>
+    internal void RequestRefresh(string windowId)
     {
-        if (revision != Revision || !_actions.TryGetValue(windowId, out var controls) ||
-            !controls.TryGetValue(controlId, out var action)) return false;
+        if (_entries.Any(e => e.Id == windowId && e.Dynamic)) _dirty.Add(windowId);
+    }
+
+    /// <summary>Rebuilds queued windows. Returns whether any window changed.</summary>
+    internal bool RebuildPending()
+    {
+        var changed = false;
+        foreach (var entry in _entries.Where(e => _dirty.Contains(e.Id)))
+            changed |= TryRebuild(entry);
+        _dirty.Clear();
+        return changed | TakeErrorsChanged();
+    }
+
+    // Revision rejects clicks made on an older build of the window.
+    internal bool Invoke(long revision, string windowId, string controlId, out bool changed)
+    {
+        changed = false;
+        if (Find(windowId, revision) is not { } entry || !entry.Actions.TryGetValue(controlId, out var action)) return false;
         action();
+        if (entry.Dynamic) changed = TryRebuild(entry) | TakeErrorsChanged();
         return true;
     }
 
     internal bool SetCheckbox(long revision, string windowId, string controlId, bool value)
     {
-        if (revision != Revision || !_checkboxes.TryGetValue(windowId, out var controls) ||
-            !controls.TryGetValue(controlId, out var action)) return false;
-        var window = Windows.First(w => w.Id == windowId);
-        var element = FindElement(window.Elements, controlId)!;
+        if (Find(windowId, revision) is not { } entry || !entry.Checkboxes.TryGetValue(controlId, out var action)) return false;
+        var element = FindElement(entry.Definition.Elements, controlId)!;
         if (element.Value == value) return true;
         action(value);
-        var elements = UpdateElements(window.Elements, controlId, value);
-        Windows = Array.AsReadOnly(Windows.Select(w => w.Id == windowId
-            ? w with { Elements = Array.AsReadOnly(elements) } : w).ToArray());
+        if (entry.Dynamic)
+        {
+            // Build decides the shown value; keep the cached one if the rebuild fails.
+            if (TryRebuild(entry)) return true;
+        }
+        entry.Definition = entry.Definition with
+        {
+            Elements = Array.AsReadOnly(UpdateElements(entry.Definition.Elements, controlId, value))
+        };
         return true;
+    }
+
+    internal void Clear()
+    {
+        _entries.Clear();
+        _dirty.Clear();
+        _discoveryErrors = new();
+        _context = null;
+        Revision++;
+    }
+
+    private Entry? Find(string windowId, long revision) =>
+        _entries.FirstOrDefault(e => e.Id == windowId && e.Definition.Revision == revision);
+
+    private void Build(Entry entry)
+    {
+        var builder = new DebugWindowBuilder();
+        entry.Instance.Build(builder, _context ?? throw new InvalidOperationException("The catalog has no context."));
+        var built = builder.Finish(entry.Id, entry.Title, ++_nextWindowRevision, entry.Dynamic);
+        entry.Definition = built.Definition;
+        entry.Actions = built.Actions;
+        entry.Checkboxes = built.Checkboxes;
+        entry.BuildError = null;
+    }
+
+    // Returns whether the window was rebuilt. A failure keeps the last good window and
+    // reports each distinct error once.
+    private bool TryRebuild(Entry entry)
+    {
+        try
+        {
+            var hadError = entry.BuildError is not null;
+            Build(entry);
+            _errorsChanged |= hadError;
+            return true;
+        }
+        catch (Exception error)
+        {
+            var message = error.GetBaseException().Message;
+            if (entry.BuildError != message)
+            {
+                Console.Error.WriteLine($"[mgcore debug] Rebuilding {entry.Id} failed: {error}");
+                entry.BuildError = message;
+                _errorsChanged = true;
+            }
+            return false;
+        }
+    }
+
+    private bool TakeErrorsChanged()
+    {
+        var changed = _errorsChanged;
+        _errorsChanged = false;
+        return changed;
     }
 
     private static DebugElementDefinition? FindElement(IReadOnlyList<DebugElementDefinition> elements, string id)
@@ -91,15 +188,4 @@ internal sealed class DebugWindowCatalog
         elements.Select(element => element.Id == id ? element with { Value = value }
             : element.Children is { } children ? element with { Children = Array.AsReadOnly(UpdateElements(children, id, value)) }
             : element).ToArray();
-
-    internal void Clear()
-    {
-        _actions.Clear();
-        _checkboxes.Clear();
-        Windows = Array.Empty<DebugWindowDefinition>();
-        Errors = Array.Empty<string>();
-        Revision++;
-    }
 }
-
-
