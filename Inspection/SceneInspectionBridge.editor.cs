@@ -68,6 +68,36 @@ internal sealed class SceneInspectionBridge : IDisposable
         _wake.Writer.TryWrite(true);
     }
 
+    // Fields are included so XNA vectors serialize; enums read as names in the inspector.
+    private static readonly JsonSerializerOptions ComponentJson = new()
+    {
+        IncludeFields = true,
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+    };
+
+    // Two component types sharing a key must not break inspection; the type name disambiguates.
+    private static Dictionary<string, object> DescribeComponents(RenderEntity entity)
+    {
+        var result = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var component in entity.Components)
+        {
+            var type = component.GetType();
+            var key = EntityComponentKeys.Of(type);
+            result[result.ContainsKey(key) ? $"{key} ({type.FullName})" : key] = DescribeComponent(component);
+        }
+        return result;
+    }
+
+    // A component that cannot be serialized is reported in place, without breaking the snapshot.
+    private static object DescribeComponent(object component)
+    {
+        try { return JsonSerializer.SerializeToElement(component, component.GetType(), ComponentJson); }
+        catch (Exception error) when (error is NotSupportedException or JsonException or InvalidOperationException)
+        {
+            return $"<not serializable: {error.Message}>";
+        }
+    }
+
     public void Publish(RenderScene scene)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -89,7 +119,9 @@ internal sealed class SceneInspectionBridge : IDisposable
                 scale = new { x = entity.Scale.X, y = entity.Scale.Y },
                 effects = (int)entity.Effects, layerDepth = entity.LayerDepth,
                 texture = entity.Texture is { } t ? new { name = t.Name, width = t.Width, height = t.Height } : null,
-                tags = new Dictionary<string, string>(entity.Tags), children = entity.Children.Select(c => c.Id).ToArray()
+                tags = new Dictionary<string, string>(entity.Tags),
+                components = DescribeComponents(entity),
+                children = entity.Children.Select(c => c.Id).ToArray()
             });
             foreach (var child in entity.Children) Visit(child, pass);
         }
