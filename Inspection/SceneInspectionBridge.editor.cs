@@ -86,6 +86,7 @@ internal sealed class SceneInspectionBridge : IDisposable
                 color = new { r = entity.Color.R, g = entity.Color.G, b = entity.Color.B, a = entity.Color.A },
                 sourceRectangle = entity.SourceRectangle is { } r ? new { x = r.X, y = r.Y, width = r.Width, height = r.Height } : null,
                 origin = entity.Origin is { } o ? new { x = o.X, y = o.Y } : null,
+                scale = new { x = entity.Scale.X, y = entity.Scale.Y },
                 effects = (int)entity.Effects, layerDepth = entity.LayerDepth,
                 texture = entity.Texture is { } t ? new { name = t.Name, width = t.Width, height = t.Height } : null,
                 tags = new Dictionary<string, string>(entity.Tags), children = entity.Children.Select(c => c.Id).ToArray()

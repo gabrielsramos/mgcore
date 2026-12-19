@@ -6,10 +6,15 @@ namespace mgcore.Inspection;
 internal readonly record struct HighlightBounds(float X, float Y, float Width, float Height);
 internal static class EntityHighlight
 {
-    internal static HighlightBounds SpriteBounds(Vector2 worldPosition, Rectangle source, Vector2? origin)
+    internal static HighlightBounds SpriteBounds(Vector2 worldPosition, Rectangle source, Vector2? origin, Vector2 scale)
     {
+        // Matches SpriteBatch: the origin is scaled with the sprite, and negative scale flips around it.
         var pivot = origin ?? new Vector2(source.Width / 2f, source.Height / 2f);
-        return new(worldPosition.X - pivot.X, worldPosition.Y - pivot.Y, source.Width, source.Height);
+        var left = worldPosition.X - pivot.X * scale.X;
+        var top = worldPosition.Y - pivot.Y * scale.Y;
+        var right = left + source.Width * scale.X;
+        var bottom = top + source.Height * scale.Y;
+        return new(Math.Min(left, right), Math.Min(top, bottom), Math.Abs(right - left), Math.Abs(bottom - top));
     }
 
     internal static HighlightBounds Bounds(RenderEntity selected)
@@ -20,7 +25,7 @@ internal static class EntityHighlight
             if (entity.Texture is { } texture)
             {
                 var sprite = SpriteBounds(entity.WorldPosition,
-                    entity.SourceRectangle ?? new Rectangle(0, 0, texture.Width, texture.Height), entity.Origin);
+                    entity.SourceRectangle ?? new Rectangle(0, 0, texture.Width, texture.Height), entity.Origin, entity.Scale);
                 if (bounds is { } previous)
                 {
                     var x = Math.Min(previous.X, sprite.X);
@@ -35,7 +40,7 @@ internal static class EntityHighlight
         // A sprite gets its own box; a textureless container gets its descendants' bounds.
         if (selected.Texture is { } texture)
             return SpriteBounds(selected.WorldPosition,
-                selected.SourceRectangle ?? new Rectangle(0, 0, texture.Width, texture.Height), selected.Origin);
+                selected.SourceRectangle ?? new Rectangle(0, 0, texture.Width, texture.Height), selected.Origin, selected.Scale);
         Visit(selected);
         return bounds ?? new HighlightBounds(selected.WorldPosition.X - 6, selected.WorldPosition.Y - 6, 12, 12);
     }

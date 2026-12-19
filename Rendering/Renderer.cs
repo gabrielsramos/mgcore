@@ -13,6 +13,7 @@ namespace mgcore.Rendering;
 public class Renderer
 {
     private readonly SpriteBatch _spriteBatch;
+    // Culling is off in both batches: negative Scale reverses a sprite's winding order.
     private readonly RasterizerState _clipRasterizer = new()
     {
         ScissorTestEnable = true,
@@ -74,7 +75,7 @@ public class Renderer
             Flush();
             device.ScissorRectangle = clip ?? viewport;
             _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend,
-                SamplerState.PointClamp, null, clip.HasValue ? _clipRasterizer : null,
+                SamplerState.PointClamp, null, clip.HasValue ? _clipRasterizer : RasterizerState.CullNone,
                 null, transform);
             batchClip = clip;
             batchOpen = true;
@@ -156,7 +157,7 @@ public class Renderer
             entity.Color,
             0f,
             origin,
-            Vector2.One,
+            entity.Scale,
             entity.Effects,
             entity.LayerDepth);
     }

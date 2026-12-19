@@ -38,6 +38,13 @@ public class RenderEntity
     /// <summary>Pivot point within the sprite in its own pixels. Null means the center.</summary>
     public Vector2? Origin { get; set; }
 
+    /// <summary>
+    /// Sprite scale. One (the default) draws the texture or source rectangle at its own size.
+    /// Applies only to this entity's sprite: children keep their own scale and inherit only
+    /// position. Negative components flip the sprite around its origin.
+    /// </summary>
+    public Vector2 Scale { get; set; } = Vector2.One;
+
     public SpriteEffects Effects { get; set; } = SpriteEffects.None;
     public float LayerDepth { get; set; }
 
