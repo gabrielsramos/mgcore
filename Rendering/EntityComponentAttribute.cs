@@ -22,4 +22,28 @@ internal static class EntityComponentKeys
     internal static string Of(Type type) => Keys.GetOrAdd(type, static t =>
         t.GetCustomAttribute<EntityComponentAttribute>()?.Key ?? throw new ArgumentException(
             $"{t.FullName} is not marked with [EntityComponent].", nameof(type)));
+
+    /// <summary>Finds component types by key. Two types with the same key are an error.</summary>
+    internal static IReadOnlyDictionary<string, Type> Discover(IEnumerable<Assembly> assemblies)
+    {
+        var found = new Dictionary<string, Type>(StringComparer.Ordinal);
+        foreach (var assembly in assemblies.Distinct())
+        {
+            IEnumerable<Type> types;
+            try { types = assembly.GetTypes(); }
+            catch (ReflectionTypeLoadException error) { types = error.Types.OfType<Type>(); }
+            foreach (var type in types)
+            {
+                if (type.GetCustomAttribute<EntityComponentAttribute>() is not { } attribute) continue;
+                if (type.IsAbstract || type.ContainsGenericParameters)
+                    throw new InvalidOperationException(
+                        $"[EntityComponent] {type.FullName} must be a concrete, non-generic class.");
+                if (found.TryGetValue(attribute.Key, out var existing))
+                    throw new InvalidOperationException(
+                        $"Component key \"{attribute.Key}\" is used by both {existing.FullName} and {type.FullName}.");
+                found.Add(attribute.Key, type);
+            }
+        }
+        return found;
+    }
 }

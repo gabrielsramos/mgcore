@@ -73,11 +73,17 @@ public class RenderEntity
     public void Set<T>(T component) where T : class
     {
         ArgumentNullException.ThrowIfNull(component);
-        if (component.GetType() != typeof(T))
+        SetComponent(typeof(T), component);
+    }
+
+    // Non-generic form for loaders that only know the type at run time.
+    internal void SetComponent(Type type, object component)
+    {
+        if (component.GetType() != type)
             throw new ArgumentException(
-                $"Expected exactly {typeof(T).FullName}, got {component.GetType().FullName}.", nameof(component));
-        EntityComponentKeys.Of(typeof(T));
-        _components[typeof(T)] = component;
+                $"Expected exactly {type.FullName}, got {component.GetType().FullName}.", nameof(component));
+        EntityComponentKeys.Of(type);
+        _components[type] = component;
     }
 
     public T? Get<T>() where T : class =>

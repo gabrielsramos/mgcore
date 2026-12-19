@@ -68,13 +68,6 @@ internal sealed class SceneInspectionBridge : IDisposable
         _wake.Writer.TryWrite(true);
     }
 
-    // Fields are included so XNA vectors serialize; enums read as names in the inspector.
-    private static readonly JsonSerializerOptions ComponentJson = new()
-    {
-        IncludeFields = true,
-        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
-    };
-
     // Two component types sharing a key must not break inspection; the type name disambiguates.
     private static Dictionary<string, object> DescribeComponents(RenderEntity entity)
     {
@@ -91,7 +84,8 @@ internal sealed class SceneInspectionBridge : IDisposable
     // A component that cannot be serialized is reported in place, without breaking the snapshot.
     private static object DescribeComponent(object component)
     {
-        try { return JsonSerializer.SerializeToElement(component, component.GetType(), ComponentJson); }
+        // Same settings as saved files, so the inspector shows components as they are stored.
+        try { return JsonSerializer.SerializeToElement(component, component.GetType(), mgcore.Serialization.MgJson.Options); }
         catch (Exception error) when (error is NotSupportedException or JsonException or InvalidOperationException)
         {
             return $"<not serializable: {error.Message}>";
