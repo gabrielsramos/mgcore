@@ -19,7 +19,25 @@ public sealed class RenderScene : IDisposable
     private readonly List<RenderEntity> _uiRoots = new();
     public IReadOnlyList<RenderEntity> WorldRoots => _worldRoots.AsReadOnly();
     public IReadOnlyList<RenderEntity> UIRoots => _uiRoots.AsReadOnly();
-    public Matrix WorldTransform { get; set; } = Matrix.Identity;
+    private Matrix _worldTransform = Matrix.Identity;
+
+    /// <summary>When set, the world pass follows this camera's transform.</summary>
+    public Camera? Camera { get; set; }
+
+    /// <summary>
+    /// Transform for the world pass. Follows <see cref="Camera"/> when one is set; setting it
+    /// directly then throws, so the two cannot disagree.
+    /// </summary>
+    public Matrix WorldTransform
+    {
+        get => Camera?.Transform ?? _worldTransform;
+        set
+        {
+            if (Camera is not null)
+                throw new InvalidOperationException("WorldTransform follows Camera; clear Camera to set it directly.");
+            _worldTransform = value;
+        }
+    }
 
     public void AddWorld(RenderEntity root) => Add(root, _worldRoots);
     public void AddUI(RenderEntity root) => Add(root, _uiRoots);
