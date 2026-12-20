@@ -20,7 +20,8 @@ internal sealed class SceneInspectionBridge : IDisposable
     { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = false });
     private readonly Action? _loadWindows;
     private readonly Action<long, string, string>? _invokeButton;
-    private readonly Action<long, string, string, bool>? _setCheckbox;
+    // Value controls: bool (checkbox), string (text), double (number) or int (select index).
+    private readonly Action<long, string, string, object>? _setValue;
     internal static SceneInspectionBridge? Hosted { get; set; }
     private readonly Task _sender;
     private readonly TimeSpan _interval;
@@ -33,23 +34,23 @@ internal sealed class SceneInspectionBridge : IDisposable
     private Guid? _selectedEntityId;
     internal Guid? SelectedEntityId { get { lock (_selectionLock) return _selectedEntityId; } }
 
-    public SceneInspectionBridge(string pipeName, TimeSpan? interval = null, Action? loadWindows = null, Action<long, string, string>? invokeButton = null, Action<long, string, string, bool>? setCheckbox = null)
+    public SceneInspectionBridge(string pipeName, TimeSpan? interval = null, Action? loadWindows = null, Action<long, string, string>? invokeButton = null, Action<long, string, string, object>? setValue = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
         if (pipeName.IndexOfAny(['\\', '/']) >= 0)
             throw new ArgumentException("Supply a pipe name, not a path.", nameof(pipeName));
         _loadWindows = loadWindows;
         _invokeButton = invokeButton;
-        _setCheckbox = setCheckbox;
+        _setValue = setValue;
         _interval = interval ?? TimeSpan.FromMilliseconds(100);
         if (_interval <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(interval));
         _sender = Task.Run(() => SendAsync(pipeName));
     }
 
-    public static SceneInspectionBridge? FromEnvironment(Action? loadWindows = null, Action<long, string, string>? invokeButton = null, Action<long, string, string, bool>? setCheckbox = null)
+    public static SceneInspectionBridge? FromEnvironment(Action? loadWindows = null, Action<long, string, string>? invokeButton = null, Action<long, string, string, object>? setValue = null)
     {
         var name = Environment.GetEnvironmentVariable(PipeEnvironmentVariable);
-        return string.IsNullOrWhiteSpace(name) ? null : new SceneInspectionBridge(name, loadWindows: loadWindows, invokeButton: invokeButton, setCheckbox: setCheckbox);
+        return string.IsNullOrWhiteSpace(name) ? null : new SceneInspectionBridge(name, loadWindows: loadWindows, invokeButton: invokeButton, setValue: setValue);
     }
 
     internal void PublishWindows(DebugWindowCatalog catalog)
@@ -207,41 +208,67 @@ internal sealed class SceneInspectionBridge : IDisposable
                 try
                 {
                     using var document = JsonDocument.Parse(frame.ToArray());
-                    var command = document.RootElement;
-                    if (command.ValueKind == JsonValueKind.Object &&
-                        command.TryGetProperty("version", out var checkVersion) && checkVersion.ValueKind == JsonValueKind.Number && checkVersion.TryGetInt32(out var cv) && cv == ProtocolVersion &&
-                        command.TryGetProperty("type", out var checkType) && checkType.ValueKind == JsonValueKind.String && checkType.GetString() == "setDebugCheckbox" &&
-                        command.TryGetProperty("revision", out var checkRevision) && checkRevision.ValueKind == JsonValueKind.Number && checkRevision.TryGetInt64(out var cr) && cr >= 0 &&
-                        command.TryGetProperty("windowId", out var checkWindow) && checkWindow.ValueKind == JsonValueKind.String &&
-                        command.TryGetProperty("controlId", out var checkControl) && checkControl.ValueKind == JsonValueKind.String &&
-                        command.TryGetProperty("value", out var checkValue) && checkValue.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                        _setCheckbox?.Invoke(cr, checkWindow.GetString()!, checkControl.GetString()!, checkValue.GetBoolean());
-                    if (command.ValueKind == JsonValueKind.Object &&
-                        command.TryGetProperty("version", out var buttonVersion) && buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out var bv) && bv == ProtocolVersion &&
-                        command.TryGetProperty("type", out var buttonType) && buttonType.ValueKind == JsonValueKind.String && buttonType.GetString() == "invokeDebugButton" &&
-                        command.TryGetProperty("revision", out var revision) && revision.ValueKind == JsonValueKind.Number && revision.TryGetInt64(out var r) && r >= 0 &&
-                        command.TryGetProperty("windowId", out var windowId) && windowId.ValueKind == JsonValueKind.String &&
-                        command.TryGetProperty("controlId", out var controlId) && controlId.ValueKind == JsonValueKind.String)
-                        _invokeButton?.Invoke(r, windowId.GetString()!, controlId.GetString()!);
-                    if (command.ValueKind == JsonValueKind.Object &&
-                        command.TryGetProperty("version", out var loadVersion) && loadVersion.ValueKind == JsonValueKind.Number && loadVersion.TryGetInt32(out var rv) && rv == ProtocolVersion &&
-                        command.TryGetProperty("type", out var loadType) && loadType.ValueKind == JsonValueKind.String && loadType.GetString() == "loadDebugWindows")
-                        _loadWindows?.Invoke();
-                    if (command.ValueKind == JsonValueKind.Object &&
-                        command.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var v) && v == ProtocolVersion &&
-                        command.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "selectEntity" &&
-                        command.TryGetProperty("entityId", out var id))
-                    {
-                        if (id.ValueKind == JsonValueKind.Null) { lock (_selectionLock) _selectedEntityId = null; }
-                        else if (id.ValueKind == JsonValueKind.String && Guid.TryParse(id.GetString(), out var entityId))
-                        { lock (_selectionLock) _selectedEntityId = entityId; }
-                    }
+                    HandleCommand(document.RootElement);
                 }
                 catch (JsonException) { /* Ignore malformed commands. */ }
                 finally { frame.Clear(); }
             }
         }
     }
+    // Malformed, unknown or other-version commands are ignored.
+    private void HandleCommand(JsonElement command)
+    {
+        if (command.ValueKind != JsonValueKind.Object ||
+            !command.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
+            !version.TryGetInt32(out var v) || v != ProtocolVersion ||
+            !command.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
+            return;
+        switch (type.GetString())
+        {
+            case "selectEntity":
+                if (!command.TryGetProperty("entityId", out var id)) return;
+                if (id.ValueKind == JsonValueKind.Null) { lock (_selectionLock) _selectedEntityId = null; }
+                else if (id.ValueKind == JsonValueKind.String && Guid.TryParse(id.GetString(), out var entityId))
+                { lock (_selectionLock) _selectedEntityId = entityId; }
+                return;
+            case "loadDebugWindows":
+                _loadWindows?.Invoke();
+                return;
+            case "invokeDebugButton":
+                if (TryReadControl(command, out var r, out var w, out var c)) _invokeButton?.Invoke(r, w, c);
+                return;
+            case "setDebugCheckbox" or "setDebugText" or "setDebugNumber" or "setDebugSelect":
+                if (TryReadControl(command, out r, out w, out c) && command.TryGetProperty("value", out var value) &&
+                    ReadValue(type.GetString()!, value) is { } parsed)
+                    _setValue?.Invoke(r, w, c, parsed);
+                return;
+        }
+    }
+
+    private static bool TryReadControl(JsonElement command, out long revision, out string windowId, out string controlId)
+    {
+        revision = 0;
+        windowId = controlId = "";
+        if (!command.TryGetProperty("revision", out var r) || r.ValueKind != JsonValueKind.Number ||
+            !r.TryGetInt64(out revision) || revision < 0 ||
+            !command.TryGetProperty("windowId", out var w) || w.ValueKind != JsonValueKind.String ||
+            !command.TryGetProperty("controlId", out var c) || c.ValueKind != JsonValueKind.String)
+            return false;
+        windowId = w.GetString()!;
+        controlId = c.GetString()!;
+        return true;
+    }
+
+    private static object? ReadValue(string type, JsonElement value) => type switch
+    {
+        "setDebugCheckbox" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
+        "setDebugText" when value.ValueKind == JsonValueKind.String => value.GetString(),
+        "setDebugNumber" when value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) &&
+                              double.IsFinite(number) => number,
+        "setDebugSelect" when value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var index) => index,
+        _ => null
+    };
+
     public void Dispose()
     {
         if (_disposed) return;

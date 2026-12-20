@@ -54,11 +54,11 @@ internal sealed class DebugRuntime : GameComponent
             {
                 try
                 {
-                    if (!Windows.SetCheckbox(revision, windowId, controlId, value))
-                        Console.Error.WriteLine("[mgcore debug] Checkbox rejected: stale window or unknown control.");
+                    if (!Windows.SetValue(revision, windowId, controlId, value))
+                        Console.Error.WriteLine($"[mgcore debug] Value for {controlId} rejected: stale window, unknown control or invalid value.");
                 }
                 finally { _bridge?.PublishWindows(Windows); }
-            })) Console.Error.WriteLine("[mgcore debug] Checkbox rejected: command queue unavailable.");
+            })) Console.Error.WriteLine("[mgcore debug] Value rejected: command queue unavailable.");
         });
         SceneInspectionBridge.Hosted = _bridge;
     }

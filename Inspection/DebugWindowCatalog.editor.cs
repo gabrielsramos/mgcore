@@ -16,7 +16,7 @@ internal sealed class DebugWindowCatalog
         public IDebugWindow Instance { get; } = instance;
         public DebugWindowDefinition Definition { get; set; } = null!;
         public Dictionary<string, Action> Actions { get; set; } = new(StringComparer.Ordinal);
-        public Dictionary<string, Action<bool>> Checkboxes { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, Action<object>> Values { get; set; } = new(StringComparer.Ordinal);
         public string? BuildError { get; set; }
     }
 
@@ -102,12 +102,18 @@ internal sealed class DebugWindowCatalog
         return true;
     }
 
-    internal bool SetCheckbox(long revision, string windowId, string controlId, bool value)
+    /// <summary>
+    /// Applies a value from the interface: bool for checkbox, string for textInput, double for
+    /// numberInput, int for select. Invalid values are rejected; numbers are clamped (and
+    /// rounded for whole-number fields) before the callback runs.
+    /// </summary>
+    internal bool SetValue(long revision, string windowId, string controlId, object value)
     {
-        if (Find(windowId, revision) is not { } entry || !entry.Checkboxes.TryGetValue(controlId, out var action)) return false;
+        if (Find(windowId, revision) is not { } entry || !entry.Values.TryGetValue(controlId, out var action)) return false;
         var element = FindElement(entry.Definition.Elements, controlId)!;
-        if (element.Value == value) return true;
-        action(value);
+        if (Normalize(element, value) is not { } accepted) return false;
+        if (IsCurrent(element, accepted)) return true;
+        action(accepted);
         if (entry.Dynamic)
         {
             // Build decides the shown value; keep the cached one if the rebuild fails.
@@ -115,10 +121,45 @@ internal sealed class DebugWindowCatalog
         }
         entry.Definition = entry.Definition with
         {
-            Elements = Array.AsReadOnly(UpdateElements(entry.Definition.Elements, controlId, value))
+            Elements = Array.AsReadOnly(UpdateElements(entry.Definition.Elements, controlId, accepted))
         };
         return true;
     }
+
+    private static object? Normalize(DebugElementDefinition element, object value) => (element.Type, value) switch
+    {
+        ("checkbox", bool flag) => flag,
+        ("textInput", string text) when text.Length <= (element.MaxLength ?? DebugWindowBuilder.MaxTextLength) => text,
+        ("numberInput", double number) when double.IsFinite(number) => ClampNumber(element, number),
+        ("select", int index) when element.Options is { } options && index >= 0 && index < options.Count => index,
+        _ => null
+    };
+
+    private static double ClampNumber(DebugElementDefinition element, double number)
+    {
+        if (element.Integer == true) number = Math.Round(number, MidpointRounding.AwayFromZero);
+        if (element.Min is { } min) number = Math.Max(min, number);
+        if (element.Max is { } max) number = Math.Min(max, number);
+        return number;
+    }
+
+    private static bool IsCurrent(DebugElementDefinition element, object value) => value switch
+    {
+        bool flag => element.Value == flag,
+        string text => element.TextValue == text,
+        double number => element.Number == number,
+        int index => element.Selected == index,
+        _ => false
+    };
+
+    private static DebugElementDefinition WithValue(DebugElementDefinition element, object value) => value switch
+    {
+        bool flag => element with { Value = flag },
+        string text => element with { TextValue = text },
+        double number => element with { Number = number },
+        int index => element with { Selected = index },
+        _ => element
+    };
 
     internal void Clear()
     {
@@ -139,7 +180,7 @@ internal sealed class DebugWindowCatalog
         var built = builder.Finish(entry.Id, entry.Title, ++_nextWindowRevision, entry.Dynamic);
         entry.Definition = built.Definition;
         entry.Actions = built.Actions;
-        entry.Checkboxes = built.Checkboxes;
+        entry.Values = built.Values;
         entry.BuildError = null;
     }
 
@@ -184,8 +225,8 @@ internal sealed class DebugWindowCatalog
         return null;
     }
 
-    private static DebugElementDefinition[] UpdateElements(IReadOnlyList<DebugElementDefinition> elements, string id, bool value) =>
-        elements.Select(element => element.Id == id ? element with { Value = value }
+    private static DebugElementDefinition[] UpdateElements(IReadOnlyList<DebugElementDefinition> elements, string id, object value) =>
+        elements.Select(element => element.Id == id ? WithValue(element, value)
             : element.Children is { } children ? element with { Children = Array.AsReadOnly(UpdateElements(children, id, value)) }
             : element).ToArray();
 }
