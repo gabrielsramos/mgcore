@@ -133,6 +133,27 @@ public sealed class DebugWindowBuilder
         _values.Add(id, v => onChanged((int)v));
     }
 
+    /// <summary>
+    /// Shows a confirmation popup over the interface for as long as the window contains it, so
+    /// use it in a dynamic window and leave it out once either callback has run. Closing the
+    /// popup counts as cancelling.
+    /// </summary>
+    public void ConfirmDialog(string id, string question, string detail, string confirmText, Action onConfirm, Action onCancel)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+        ArgumentNullException.ThrowIfNull(onConfirm);
+        ArgumentNullException.ThrowIfNull(onCancel);
+        Add(new(id, "dialog", question));
+        var index = _elements.Count - 1;
+        // The answers are ordinary buttons: confirm first, then cancel.
+        var content = new DebugWindowBuilder(_actions, _values, _ids, _depth + 1);
+        content.Label(id + "-detail", detail);
+        content.Button(id + "-confirm", confirmText, onConfirm);
+        content.Button(id + "-cancel", "Cancel", onCancel);
+        content._finished = true;
+        _elements[index] = _elements[index] with { Children = Array.AsReadOnly(content._elements.ToArray()) };
+    }
+
     /// <summary>Adds an extra spacer, measured in logical pixels, in either a row or the vertical canvas.</summary>
     public void Space(string id, float size = 8)
     {

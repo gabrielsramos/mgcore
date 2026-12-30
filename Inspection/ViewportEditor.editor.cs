@@ -26,6 +26,7 @@ internal sealed class ViewportEditor : IDisposable
         public bool Moving { get; set; }
     }
 
+    private bool _enabled;
     private int _gridSize = 32;
     private Scene? _scene;
     private Vector2 _gamePosition;
@@ -37,7 +38,19 @@ internal sealed class ViewportEditor : IDisposable
     private SpriteBatch? _spriteBatch;
     private Texture2D? _pixel;
 
-    internal bool Enabled { get; set; }
+    internal bool Enabled
+    {
+        get => _enabled;
+        set
+        {
+            if (_enabled == value) return;
+            _enabled = value;
+            EnabledChanged?.Invoke();
+        }
+    }
+
+    internal event Action? EnabledChanged;
+
     internal bool ShowGrid { get; set; } = true;
 
     /// <summary>Grid cell size in world units.</summary>

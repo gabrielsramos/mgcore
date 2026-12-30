@@ -20,12 +20,31 @@ public sealed class SceneManager : DrawableGameComponent
     public const string SceneFileExtension = ".scene";
 
     private readonly IReadOnlyDictionary<string, Type> _types;
-    private readonly Dictionary<Type, Scene> _instances = new();
-    private Type? _pending;
+    private readonly Dictionary<string, Scene> _instances = new(StringComparer.Ordinal);
+    private string? _pending;
     private Renderer? _renderer;
     private EntitySerializer? _serializer;
 #if DEBUG
     internal ViewportEditor Editor { get; } = new();
+    internal SceneEditor SceneEditor => _sceneEditor ??= new SceneEditor(this);
+    private SceneEditor? _sceneEditor;
+
+    /// <summary>The editor's canvas. It is not one of the game's scenes, so it has no entry in SceneNames.</summary>
+    internal EditorScene EditorScene => (EditorScene)GetOrCreate(EditorScene.Key);
+    internal void SwitchToEditor() => _pending = EditorScene.Key;
+
+    /// <summary>Where the project keeps its scene files, or null outside a source checkout.</summary>
+    internal string? SceneFilesFolder => ProjectPaths.ProjectDirectory is { } project
+        ? Path.Combine(project, ScenesFolder) : null;
+
+    /// <summary>Names of the scene files in the project, whether or not they have a class.</summary>
+    internal string[] SceneFiles => SceneFilesFolder is { } folder && Directory.Exists(folder)
+        ? Directory.EnumerateFiles(folder, "*" + SceneFileExtension)
+            .Select(file => Path.GetFileNameWithoutExtension(file)!)
+            .Order(StringComparer.OrdinalIgnoreCase).ToArray()
+        : [];
+
+    internal bool HasSceneClass(string name) => _types.Keys.Contains(name, StringComparer.OrdinalIgnoreCase);
 #endif
 
     /// <param name="sceneAssembly">Where to look for scenes. Defaults to the game's assembly.</param>
@@ -37,8 +56,25 @@ public sealed class SceneManager : DrawableGameComponent
     /// <summary>Scene files folder, relative to the project (Debug) or the executable.</summary>
     public string ScenesFolder { get; init; } = Path.Combine("Content", "Scenes");
 
-    /// <summary>Scene names that can be passed to <see cref="Switch(string)"/>.</summary>
-    public IReadOnlyCollection<string> SceneNames => _types.Keys.ToArray();
+    /// <summary>
+    /// Where the scene editor (Debug builds) creates scripts for new scenes, relative to the
+    /// project. Their namespace is the game class's namespace followed by these folders.
+    /// </summary>
+    public string ScriptsFolder { get; init; } = Path.Combine("Scripts", "Scenes");
+
+    /// <summary>
+    /// Scene names that can be passed to <see cref="Switch(string)"/>. Debug builds include
+    /// scene files that have no compiled class yet; those show their entities and run no code.
+    /// </summary>
+    public IReadOnlyCollection<string> SceneNames =>
+#if DEBUG
+        _types.Keys.Concat(SceneFiles.Where(name => !HasSceneClass(name))).ToArray();
+#else
+        _types.Keys.ToArray();
+#endif
+
+    /// <summary>Raised when the scene editor (Debug builds) adds a scene to <see cref="SceneNames"/>.</summary>
+    public event Action? SceneNamesChanged;
 
     public Scene? Active { get; private set; }
 
@@ -46,21 +82,23 @@ public sealed class SceneManager : DrawableGameComponent
     public event Action<Scene?, Scene>? ActiveChanged;
 
     /// <summary>Used to load scene files. Scans the game's assembly and mgcore for components.</summary>
-    public EntitySerializer Serializer => _serializer ??= new EntitySerializer(Game.Content,
-        [Game.GetType().Assembly, typeof(SceneManager).Assembly]);
+    public EntitySerializer Serializer => _serializer ??= CreateSerializer();
+
+    internal EntitySerializer CreateSerializer(Action<string>? warn = null) => new(Game.Content,
+        [Game.GetType().Assembly, typeof(SceneManager).Assembly], warn);
 
     public void Switch<T>() where T : Scene => Request(typeof(T));
 
     public void Switch(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
-        if (!_types.TryGetValue(name, out var type))
-            throw new ArgumentException($"No scene named \"{name}\". Known scenes: {string.Join(", ", _types.Keys)}.", nameof(name));
-        Request(type);
+        if (!SceneNames.Contains(name))
+            throw new ArgumentException($"No scene named \"{name}\". Known scenes: {string.Join(", ", SceneNames)}.", nameof(name));
+        _pending = name;
     }
 
     /// <summary>Returns the scene, creating and loading it if needed. Content must already be available.</summary>
-    public T Get<T>() where T : Scene => (T)GetOrCreate(typeof(T));
+    public T Get<T>() where T : Scene => (T)GetOrCreate(_types.First(pair => pair.Value == typeof(T)).Key);
 
     /// <summary>
     /// The file a scene's data loads from: the project's copy in Debug builds when one exists
@@ -121,18 +159,29 @@ public sealed class SceneManager : DrawableGameComponent
 
     private void Request(Type type)
     {
-        if (!_types.Values.Contains(type))
+        if (_types.FirstOrDefault(pair => pair.Value == type).Key is not { } name)
             throw new ArgumentException(
                 $"{type.FullName} is not a scene this manager found (public, concrete, parameterless constructor, in the scanned assembly).",
                 nameof(type));
-        _pending = type;
+        _pending = name;
     }
 
     private void ApplyPending()
     {
-        if (_pending is not { } type) return;
+        if (_pending is not { } name) return;
         _pending = null;
-        var next = GetOrCreate(type);
+        Scene next;
+#if DEBUG
+        try { next = GetOrCreate(name); }
+        catch (Exception error) when (Active is not null && !_types.ContainsKey(name))
+        {
+            // Any file in the folder is offered, so a bad one must not end the game.
+            Console.Error.WriteLine($"[Scenes] Could not open \"{name}\": {error.Message}");
+            return;
+        }
+#else
+        next = GetOrCreate(name);
+#endif
         if (ReferenceEquals(next, Active)) return;
         var previous = Active;
         previous?.Exit();
@@ -142,16 +191,43 @@ public sealed class SceneManager : DrawableGameComponent
         ActiveChanged?.Invoke(previous, next);
     }
 
-    private Scene GetOrCreate(Type type)
+    /// <summary>
+    /// Makes a saved scene available and drops its loaded copy, so it opens with the new contents.
+    /// Scenes that do not use their file, and the active scene, are left alone.
+    /// </summary>
+    internal void SceneFileSaved(string name, bool isNew)
     {
-        if (_instances.TryGetValue(type, out var existing)) return existing;
-        var name = _types.First(pair => pair.Value == type).Key;
+        if (_instances.TryGetValue(name, out var loaded) && loaded != Active && UsesSceneFile(loaded.GetType()))
+        {
+            _instances.Remove(name);
+            loaded.Dispose();
+        }
+        if (isNew) SceneNamesChanged?.Invoke();
+    }
+
+    private static bool UsesSceneFile(Type type) =>
+#if DEBUG
+        type == typeof(FileScene) ||
+#endif
+        type.GetCustomAttribute<SceneDataAttribute>() is not null;
+
+    private Type TypeOf(string name) =>
+#if DEBUG
+        name == EditorScene.Key ? typeof(EditorScene) : _types.GetValueOrDefault(name, typeof(FileScene));
+#else
+        _types[name];
+#endif
+
+    private Scene GetOrCreate(string name)
+    {
+        if (_instances.TryGetValue(name, out var existing)) return existing;
+        var type = TypeOf(name);
         var scene = (Scene)Activator.CreateInstance(type)!;
-        _instances.Add(type, scene);
+        _instances.Add(name, scene);
         try { scene.Initialize(this, name, LoadData(type, name)); }
         catch
         {
-            _instances.Remove(type);
+            _instances.Remove(name);
             scene.Dispose();
             throw;
         }
@@ -160,7 +236,7 @@ public sealed class SceneManager : DrawableGameComponent
 
     private LoadedScene? LoadData(Type type, string name)
     {
-        if (type.GetCustomAttribute<SceneDataAttribute>() is null) return null;
+        if (!UsesSceneFile(type)) return null;
         var path = FindSceneFile(name);
         if (path is null)
         {
