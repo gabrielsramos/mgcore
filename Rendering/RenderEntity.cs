@@ -27,6 +27,13 @@ public class RenderEntity
     }
     public string? DebugName { get; set; }
 
+    /// <summary>
+    /// An editing aid rather than part of the game: it draws and can be selected and dragged
+    /// like any entity, but it and its children are never saved, and are removed when edit
+    /// mode ends.
+    /// </summary>
+    public bool EditorOnly { get; init; }
+
     public RenderEntity? Parent { get; private set; }
     public IReadOnlyList<RenderEntity> Children => _children.AsReadOnly();
 

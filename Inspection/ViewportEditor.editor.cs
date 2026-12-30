@@ -51,6 +51,8 @@ internal sealed class ViewportEditor : IDisposable
 
     internal event Action? EnabledChanged;
 
+    internal bool IsEditing => Enabled && _scene is not null;
+
     internal bool ShowGrid { get; set; } = true;
 
     /// <summary>Grid cell size in world units.</summary>
@@ -100,9 +102,30 @@ internal sealed class ViewportEditor : IDisposable
         if (_scene is null) return;
         _scene.Camera.Zoom = _gameZoom;
         _scene.Camera.Position = _gamePosition;
+        RemoveEditorOnly(_scene.Render);
         _scene = null;
         _drag = null;
         _panning = false;
+    }
+
+    private static void RemoveEditorOnly(RenderScene render)
+    {
+        static void RemoveFrom(RenderEntity entity)
+        {
+            foreach (var child in entity.Children.ToArray())
+            {
+                if (child.EditorOnly) entity.RemoveChild(child);
+                else RemoveFrom(child);
+            }
+        }
+
+        var hadSelection = EditorSelection.Find(render) is not null;
+        foreach (var root in render.WorldRoots.Concat(render.UIRoots).ToArray())
+        {
+            if (root.EditorOnly) render.Remove(root);
+            else RemoveFrom(root);
+        }
+        if (hadSelection && EditorSelection.Find(render) is null) EditorSelection.Clear();
     }
 
     private void Edit(Scene scene, MouseState mouse, KeyboardState keyboard)
@@ -173,9 +196,10 @@ internal sealed class ViewportEditor : IDisposable
         isUI ? screen : scene.Camera.ScreenToWorld(screen);
 
     // Containers without a sprite only hold their children together, so a click takes them as one.
+    // Editing aids stay apart from the entity they are attached to.
     private static RenderEntity? OutermostGroup(RenderEntity? entity)
     {
-        while (entity?.Parent is { Texture: null } group) entity = group;
+        while (entity?.Parent is { Texture: null } group && group.EditorOnly == entity.EditorOnly) entity = group;
         return entity;
     }
 
@@ -204,8 +228,8 @@ internal sealed class ViewportEditor : IDisposable
         point.X >= bounds.X && point.X < bounds.X + bounds.Width &&
         point.Y >= bounds.Y && point.Y < bounds.Y + bounds.Height;
 
-    /// <summary>Draws the grid over the scene being edited. Call after the scene has drawn.</summary>
-    internal void Draw(GraphicsDevice device)
+    /// <summary>Draws the grid. Call before the scene draws, so its entities cover the lines.</summary>
+    internal void DrawGrid(GraphicsDevice device)
     {
         if (_scene is null || !ShowGrid) return;
         _spriteBatch ??= new SpriteBatch(device);
@@ -223,16 +247,24 @@ internal sealed class ViewportEditor : IDisposable
         var size = device.Viewport.Bounds.Size;
         var first = camera.ScreenToWorld(Vector2.Zero) / cell;
         var last = camera.ScreenToWorld(size.ToVector2()) / cell;
-        var color = Color.White * 0.2f;
+        // A light line beside a dark one shows on any background color.
+        var light = Color.White * 0.25f;
+        var dark = Color.Black * 0.25f;
 
-        // Lines are placed in screen space so they stay one pixel wide at any zoom.
+        // Lines are placed in screen space so they stay equally thin at any zoom.
         _spriteBatch.Begin();
         for (var i = (int)MathF.Ceiling(first.X); i <= last.X; i++)
-            _spriteBatch.Draw(_pixel, new Rectangle(
-                (int)MathF.Round(camera.WorldToScreen(new Vector2(i * cell, 0)).X), 0, 1, size.Y), color);
+        {
+            var x = (int)MathF.Round(camera.WorldToScreen(new Vector2(i * cell, 0)).X);
+            _spriteBatch.Draw(_pixel, new Rectangle(x, 0, 1, size.Y), dark);
+            _spriteBatch.Draw(_pixel, new Rectangle(x + 1, 0, 1, size.Y), light);
+        }
         for (var i = (int)MathF.Ceiling(first.Y); i <= last.Y; i++)
-            _spriteBatch.Draw(_pixel, new Rectangle(
-                0, (int)MathF.Round(camera.WorldToScreen(new Vector2(0, i * cell)).Y), size.X, 1), color);
+        {
+            var y = (int)MathF.Round(camera.WorldToScreen(new Vector2(0, i * cell)).Y);
+            _spriteBatch.Draw(_pixel, new Rectangle(0, y, size.X, 1), dark);
+            _spriteBatch.Draw(_pixel, new Rectangle(0, y + 1, size.X, 1), light);
+        }
         _spriteBatch.End();
     }
 

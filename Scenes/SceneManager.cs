@@ -27,6 +27,13 @@ public sealed class SceneManager : DrawableGameComponent
     private EntitySerializer? _serializer;
 #if DEBUG
     internal ViewportEditor Editor { get; } = new();
+
+    /// <summary>
+    /// Whether the active scene is being edited instead of run. While it is, the game may add
+    /// <see cref="RenderEntity.EditorOnly"/> entities to it. Debug builds only.
+    /// </summary>
+    public bool IsEditing => Editor.IsEditing;
+
     internal SceneEditor SceneEditor => _sceneEditor ??= new SceneEditor(this);
     private SceneEditor? _sceneEditor;
 
@@ -152,10 +159,10 @@ public sealed class SceneManager : DrawableGameComponent
     {
         // A switch requested before the first update still shows on the first frame.
         if (Active is null) ApplyPending();
-        if (Active is not null && _renderer is not null) Active.Draw(gameTime, _renderer);
 #if DEBUG
-        Editor.Draw(GraphicsDevice);
+        Editor.DrawGrid(GraphicsDevice);
 #endif
+        if (Active is not null && _renderer is not null) Active.Draw(gameTime, _renderer);
         base.Draw(gameTime);
     }
 

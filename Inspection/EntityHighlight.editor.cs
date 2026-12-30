@@ -35,7 +35,9 @@ internal static class EntityHighlight
                 }
                 else bounds = sprite;
             }
-            foreach (var child in entity.Children) Visit(child);
+            // Editing aids are not part of an entity's size, unless they are what is selected.
+            foreach (var child in entity.Children)
+                if (!child.EditorOnly || selected.EditorOnly) Visit(child);
         }
         // A sprite gets its own box; a textureless container gets its descendants' bounds.
         if (selected.Texture is { } texture)

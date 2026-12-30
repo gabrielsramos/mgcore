@@ -91,7 +91,7 @@ public sealed class EntitySerializer
             LayerDepth = entity.LayerDepth,
             Tags = new Dictionary<string, string>(entity.Tags),
             Components = components,
-            Children = entity.Children.Select(ToData).ToList()
+            Children = entity.Children.Where(IsSaved).Select(ToData).ToList()
         };
     }
 
@@ -102,8 +102,8 @@ public sealed class EntitySerializer
         {
             Version = SceneVersion,
             Name = name,
-            World = scene.WorldRoots.Select(ToData).ToList(),
-            UI = scene.UIRoots.Select(ToData).ToList()
+            World = scene.WorldRoots.Where(IsSaved).Select(ToData).ToList(),
+            UI = scene.UIRoots.Where(IsSaved).Select(ToData).ToList()
         };
     }
 
@@ -192,6 +192,8 @@ public sealed class EntitySerializer
         foreach (var child in data.Children ?? []) entity.AddChild(ToRuntime(child, ids));
         return entity;
     }
+
+    private static bool IsSaved(RenderEntity entity) => !entity.EditorOnly;
 
     private static string Describe(RenderEntity entity) =>
         $"Entity \"{entity.DebugName ?? entity.Id.ToString()}\"";

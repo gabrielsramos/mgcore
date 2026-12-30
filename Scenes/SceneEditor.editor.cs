@@ -146,7 +146,7 @@ internal sealed partial class SceneEditor
     /// <summary>Saves the selected entity and its children as the template <see cref="TemplateName"/>.</summary>
     internal void SaveSelectionAsTemplate()
     {
-        if (EditorSelection.Find(Canvas) is { } entity) SaveTemplate(() => Serializer.ToData(entity));
+        if (EditorSelection.Find(Canvas) is { EditorOnly: false } entity) SaveTemplate(() => Serializer.ToData(entity));
         else Report("Select an entity on the canvas to save it as a template.");
     }
 
@@ -156,9 +156,9 @@ internal sealed partial class SceneEditor
     /// </summary>
     internal void SaveCanvasAsTemplate()
     {
-        var roots = Canvas.WorldRoots;
-        if (roots.Count == 0) Report("The canvas is empty. Add entities to save them as a template.");
-        else if (roots.Count == 1) SaveTemplate(() => Serializer.ToData(roots[0]));
+        var roots = Canvas.WorldRoots.Where(root => !root.EditorOnly).ToArray();
+        if (roots.Length == 0) Report("The canvas is empty. Add entities to save them as a template.");
+        else if (roots.Length == 1) SaveTemplate(() => Serializer.ToData(roots[0]));
         else SaveTemplate(() => Group(roots));
     }
 
