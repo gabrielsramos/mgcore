@@ -40,12 +40,20 @@ internal sealed class DebugWindowCatalog
 
     internal bool HasPendingRefresh => _dirty.Count > 0;
 
-    internal void Refresh(Assembly assembly, DebugContext context)
+    /// <summary>Finds the windows in each assembly, in the order given.</summary>
+    internal void Refresh(IReadOnlyList<Assembly> assemblies, DebugContext context)
     {
         _entries.Clear();
         _dirty.Clear();
         _context = context;
         var errors = new List<string>();
+        foreach (var assembly in assemblies) Discover(assembly, errors);
+        _discoveryErrors = errors;
+        Revision++;
+    }
+
+    private void Discover(Assembly assembly, List<string> errors)
+    {
         IEnumerable<Type> types;
         try { types = assembly.GetTypes(); }
         catch (ReflectionTypeLoadException error)
@@ -72,8 +80,6 @@ internal sealed class DebugWindowCatalog
                 errors.Add($"{type.FullName}: {error.GetBaseException().Message}");
             }
         }
-        _discoveryErrors = errors;
-        Revision++;
     }
 
     /// <summary>Queues a rebuild of a dynamic window; applied by <see cref="RebuildPending"/>.</summary>

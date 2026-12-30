@@ -34,7 +34,8 @@ internal sealed class DebugRuntime : GameComponent
             {
                 if (!_windowsLoaded)
                 {
-                    Windows.Refresh(game.GetType().Assembly, context);
+                    // The game's windows, then the tools mgcore provides to every game.
+                    Windows.Refresh([game.GetType().Assembly, typeof(DebugRuntime).Assembly], context);
                     _windowsLoaded = true;
                 }
                 _bridge?.PublishWindows(Windows);

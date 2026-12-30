@@ -3,6 +3,9 @@ using Microsoft.Xna.Framework;
 using mgcore.IO;
 using mgcore.Rendering;
 using mgcore.Serialization;
+#if DEBUG
+using mgcore.Inspection;
+#endif
 
 namespace mgcore.Scenes;
 
@@ -21,6 +24,9 @@ public sealed class SceneManager : DrawableGameComponent
     private Type? _pending;
     private Renderer? _renderer;
     private EntitySerializer? _serializer;
+#if DEBUG
+    internal ViewportEditor Editor { get; } = new();
+#endif
 
     /// <param name="sceneAssembly">Where to look for scenes. Defaults to the game's assembly.</param>
     public SceneManager(Game game, Assembly? sceneAssembly = null) : base(game)
@@ -80,7 +86,11 @@ public sealed class SceneManager : DrawableGameComponent
     public override void Update(GameTime gameTime)
     {
         ApplyPending();
-        Active?.Update(gameTime);
+#if DEBUG
+        // Edit mode pauses the scene, so its input and gameplay cannot fight the edits.
+        if (!Editor.Update(Active))
+#endif
+            Active?.Update(gameTime);
         base.Update(gameTime);
     }
 
@@ -89,6 +99,9 @@ public sealed class SceneManager : DrawableGameComponent
         // A switch requested before the first update still shows on the first frame.
         if (Active is null) ApplyPending();
         if (Active is not null && _renderer is not null) Active.Draw(gameTime, _renderer);
+#if DEBUG
+        Editor.Draw(GraphicsDevice);
+#endif
         base.Draw(gameTime);
     }
 
@@ -99,6 +112,9 @@ public sealed class SceneManager : DrawableGameComponent
             foreach (var scene in _instances.Values) scene.Dispose();
             _instances.Clear();
             Active = null;
+#if DEBUG
+            Editor.Dispose();
+#endif
         }
         base.Dispose(disposing);
     }
