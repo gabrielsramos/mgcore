@@ -90,6 +90,7 @@ internal sealed class DebugRuntime : GameComponent
                 Console.Error.WriteLine($"[mgcore debug] Command failed: {error}");
             }
         }
+        EditorSelection.DispatchChanged();
         RefreshDynamicWindows();
         base.Update(gameTime);
     }

@@ -16,6 +16,9 @@ internal sealed class SceneInspectionBridge : IDisposable
     { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = true });
     private readonly Channel<byte[]> _catalogs = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
     { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = true });
+    // Game-side selections; only the latest matters.
+    private readonly Channel<byte[]> _selections = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
+    { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = false });
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = false });
     private readonly Action? _loadWindows;
@@ -30,9 +33,7 @@ internal sealed class SceneInspectionBridge : IDisposable
     private bool _disposed;
     private volatile bool _connected;
     public bool IsConnected => _connected;
-    private readonly object _selectionLock = new();
-    private Guid? _selectedEntityId;
-    internal Guid? SelectedEntityId { get { lock (_selectionLock) return _selectedEntityId; } }
+    private readonly Action<Guid?> _announceSelection;
 
     public SceneInspectionBridge(string pipeName, TimeSpan? interval = null, Action? loadWindows = null, Action<long, string, string>? invokeButton = null, Action<long, string, string, object>? setValue = null)
     {
@@ -44,7 +45,21 @@ internal sealed class SceneInspectionBridge : IDisposable
         _setValue = setValue;
         _interval = interval ?? TimeSpan.FromMilliseconds(100);
         if (_interval <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(interval));
+        _announceSelection = AnnounceSelection;
+        EditorSelection.Announce = _announceSelection;
         _sender = Task.Run(() => SendAsync(pipeName));
+    }
+
+    // Tells the interface about a selection made by game code. Skipped while disconnected:
+    // the interface clears its selection when it connects.
+    private void AnnounceSelection(Guid? id)
+    {
+        if (!_connected) return;
+        _selections.Writer.TryWrite(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            version = ProtocolVersion, type = "entitySelected", entityId = id
+        }));
+        _wake.Writer.TryWrite(true);
     }
 
     public static SceneInspectionBridge? FromEnvironment(Action? loadWindows = null, Action<long, string, string>? invokeButton = null, Action<long, string, string, object>? setValue = null)
@@ -162,9 +177,10 @@ internal sealed class SceneInspectionBridge : IDisposable
                 finally
                 {
                     _connected = false;
-                    lock (_selectionLock) _selectedEntityId = null;
+                    EditorSelection.SetFromInterface(null);
                     while (_pending.Reader.TryRead(out _)) { }
                     while (_catalogs.Reader.TryRead(out _)) { }
+                    while (_selections.Reader.TryRead(out _)) { }
                 }
             }
         }
@@ -178,7 +194,8 @@ internal sealed class SceneInspectionBridge : IDisposable
         while (await _wake.Reader.WaitToReadAsync(token))
         {
             while (_wake.Reader.TryRead(out _)) { }
-            // Catalogs have a separate slot so frequent scene frames cannot discard a response.
+            // Catalogs and selections have separate slots so frequent scene frames cannot discard them.
+            if (_selections.Reader.TryRead(out var selection)) await WriteFrameAsync(pipe, selection, token);
             if (_catalogs.Reader.TryRead(out var catalog)) await WriteFrameAsync(pipe, catalog, token);
             if (_pending.Reader.TryRead(out var scene)) await WriteFrameAsync(pipe, scene, token);
         }
@@ -227,9 +244,9 @@ internal sealed class SceneInspectionBridge : IDisposable
         {
             case "selectEntity":
                 if (!command.TryGetProperty("entityId", out var id)) return;
-                if (id.ValueKind == JsonValueKind.Null) { lock (_selectionLock) _selectedEntityId = null; }
+                if (id.ValueKind == JsonValueKind.Null) EditorSelection.SetFromInterface(null);
                 else if (id.ValueKind == JsonValueKind.String && Guid.TryParse(id.GetString(), out var entityId))
-                { lock (_selectionLock) _selectedEntityId = entityId; }
+                    EditorSelection.SetFromInterface(entityId);
                 return;
             case "loadDebugWindows":
                 _loadWindows?.Invoke();
@@ -273,9 +290,11 @@ internal sealed class SceneInspectionBridge : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (ReferenceEquals(EditorSelection.Announce, _announceSelection)) EditorSelection.Announce = null;
         _stop.Cancel();
         _pending.Writer.TryComplete();
         _catalogs.Writer.TryComplete();
+        _selections.Writer.TryComplete();
         _wake.Writer.TryComplete();
         try { _sender.GetAwaiter().GetResult(); }
         finally { _stop.Dispose(); }

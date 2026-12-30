@@ -63,24 +63,29 @@ public sealed class RenderScene : IDisposable
         _uiRoots.Clear();
     }
 
-#if DEBUG
-    internal (RenderEntity Entity, bool IsUI)? GetInspectionSelection()
+    /// <summary>The entity with this ID among the world, then UI, roots and their descendants.</summary>
+    public RenderEntity? Find(Guid id) => FindWithPass(id)?.Entity;
+
+    internal (RenderEntity Entity, bool IsUI)? FindWithPass(Guid id)
     {
-        var id = _inspection?.SelectedEntityId;
-        if (id is null) return null;
-        RenderEntity? Find(IEnumerable<RenderEntity> entities)
+        static RenderEntity? Search(IEnumerable<RenderEntity> entities, Guid id)
         {
             foreach (var entity in entities)
             {
                 if (entity.Id == id) return entity;
-                if (Find(entity.Children) is { } child) return child;
+                if (Search(entity.Children, id) is { } child) return child;
             }
             return null;
         }
-        if (Find(_worldRoots) is { } world) return (world, false);
-        if (Find(_uiRoots) is { } ui) return (ui, true);
+        if (Search(_worldRoots, id) is { } world) return (world, false);
+        if (Search(_uiRoots, id) is { } ui) return (ui, true);
         return null;
     }
+
+#if DEBUG
+    // The outline is drawn only while the interface is connected.
+    internal (RenderEntity Entity, bool IsUI)? GetInspectionSelection() =>
+        _inspection is not null && EditorSelection.SelectedId is { } id ? FindWithPass(id) : null;
 
     // Called by the renderer on the game thread after a successful scene draw.
     internal void PublishInspection()
@@ -92,6 +97,8 @@ public sealed class RenderScene : IDisposable
             _ownsInspection = _inspection is not null && !ReferenceEquals(_inspection, SceneInspectionBridge.Hosted);
             _inspectionInitialized = true;
         }
+        // Covers games that call game.Run directly, without the host's Update dispatch.
+        EditorSelection.DispatchChanged();
         _inspection?.Publish(this);
     }
 
