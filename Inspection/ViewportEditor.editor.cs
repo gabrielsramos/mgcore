@@ -115,7 +115,9 @@ internal sealed class ViewportEditor : IDisposable
 
         if (mouse.LeftButton == ButtonState.Released) _drag = null;
         else if (_mouse.LeftButton == ButtonState.Released && inside)
-            Press(scene, screen, keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift));
+            Press(scene, screen,
+                keepSelection: keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift),
+                selectPart: keyboard.IsKeyDown(Keys.LeftControl) || keyboard.IsKeyDown(Keys.RightControl));
         else if (_drag is not null) Move(scene, _drag, screen);
 
         if (keyboard.IsKeyDown(Keys.Delete) && _keyboard.IsKeyUp(Keys.Delete)) DeleteSelected();
@@ -131,12 +133,16 @@ internal sealed class ViewportEditor : IDisposable
         if (wheel != 0 && inside) camera.ZoomAt(MathF.Pow(ZoomPerNotch, wheel / WheelNotch), screen);
     }
 
-    private void Press(Scene scene, Vector2 screen, bool keepSelection)
+    private void Press(Scene scene, Vector2 screen, bool keepSelection, bool selectPart)
     {
         // Shift drags the current selection from anywhere, which reaches containers without a sprite.
-        if (!keepSelection) EditorSelection.Select(HitTest(scene, screen));
-        if (EditorSelection.SelectedId is not { } id || scene.Render.FindWithPass(id) is not { } hit) return;
-        _drag = new Drag(id, hit.IsUI, screen, ToSpace(scene, screen, hit.IsUI), hit.Entity.Position);
+        if (!keepSelection)
+        {
+            var hit = HitTest(scene, screen);
+            EditorSelection.Select(selectPart ? hit : OutermostGroup(hit));
+        }
+        if (EditorSelection.SelectedId is not { } id || scene.Render.FindWithPass(id) is not { } selected) return;
+        _drag = new Drag(id, selected.IsUI, screen, ToSpace(scene, screen, selected.IsUI), selected.Entity.Position);
     }
 
     private void Move(Scene scene, Drag drag, Vector2 screen)
@@ -165,6 +171,13 @@ internal sealed class ViewportEditor : IDisposable
 
     private static Vector2 ToSpace(Scene scene, Vector2 screen, bool isUI) =>
         isUI ? screen : scene.Camera.ScreenToWorld(screen);
+
+    // Containers without a sprite only hold their children together, so a click takes them as one.
+    private static RenderEntity? OutermostGroup(RenderEntity? entity)
+    {
+        while (entity?.Parent is { Texture: null } group) entity = group;
+        return entity;
+    }
 
     /// <summary>The topmost sprite under a screen point: UI is drawn over the world, later over earlier.</summary>
     private static RenderEntity? HitTest(Scene scene, Vector2 screen) =>

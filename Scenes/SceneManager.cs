@@ -18,6 +18,7 @@ namespace mgcore.Scenes;
 public sealed class SceneManager : DrawableGameComponent
 {
     public const string SceneFileExtension = ".scene";
+    public const string EntityFileExtension = ".entity";
 
     private readonly IReadOnlyDictionary<string, Type> _types;
     private readonly Dictionary<string, Scene> _instances = new(StringComparer.Ordinal);
@@ -34,12 +35,21 @@ public sealed class SceneManager : DrawableGameComponent
     internal void SwitchToEditor() => _pending = EditorScene.Key;
 
     /// <summary>Where the project keeps its scene files, or null outside a source checkout.</summary>
-    internal string? SceneFilesFolder => ProjectPaths.ProjectDirectory is { } project
-        ? Path.Combine(project, ScenesFolder) : null;
+    internal string? SceneFilesFolder => InProject(ScenesFolder);
+
+    /// <summary>Where the project keeps its entity templates, or null outside a source checkout.</summary>
+    internal string? EntityFilesFolder => InProject(EntitiesFolder);
 
     /// <summary>Names of the scene files in the project, whether or not they have a class.</summary>
-    internal string[] SceneFiles => SceneFilesFolder is { } folder && Directory.Exists(folder)
-        ? Directory.EnumerateFiles(folder, "*" + SceneFileExtension)
+    internal string[] SceneFiles => NamesIn(SceneFilesFolder, SceneFileExtension);
+
+    internal string[] EntityFiles => NamesIn(EntityFilesFolder, EntityFileExtension);
+
+    private static string? InProject(string folder) =>
+        ProjectPaths.ProjectDirectory is { } project ? Path.Combine(project, folder) : null;
+
+    private static string[] NamesIn(string? folder, string extension) => folder is not null && Directory.Exists(folder)
+        ? Directory.EnumerateFiles(folder, "*" + extension)
             .Select(file => Path.GetFileNameWithoutExtension(file)!)
             .Order(StringComparer.OrdinalIgnoreCase).ToArray()
         : [];
@@ -55,6 +65,12 @@ public sealed class SceneManager : DrawableGameComponent
 
     /// <summary>Scene files folder, relative to the project (Debug) or the executable.</summary>
     public string ScenesFolder { get; init; } = Path.Combine("Content", "Scenes");
+
+    /// <summary>
+    /// Where the scene editor (Debug builds) keeps entity templates, relative to the project.
+    /// Scenes store copies, so the game does not need these files.
+    /// </summary>
+    public string EntitiesFolder { get; init; } = Path.Combine("Content", "Entities");
 
     /// <summary>
     /// Where the scene editor (Debug builds) creates scripts for new scenes, relative to the

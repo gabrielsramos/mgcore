@@ -4,6 +4,7 @@ using mgcore.Inspection;
 using mgcore.IO;
 using mgcore.Rendering;
 using mgcore.Serialization;
+using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -12,6 +13,7 @@ namespace mgcore.Scenes;
 /// <summary>
 /// Creates, saves and loads scene files in the game's project folder, editing them in
 /// <see cref="EditorScene"/>. The first save of a scene also writes a script stub for it.
+/// Entities can be saved as templates, which are copied into scenes rather than referenced.
 /// </summary>
 internal sealed partial class SceneEditor
 {
@@ -47,6 +49,10 @@ internal sealed partial class SceneEditor
     internal string? SelectedScene { get; set; }
     internal string? SelectedTexture { get; set; }
 
+    /// <summary>The name to save the selected entity's template under.</summary>
+    internal string TemplateName { get; set; } = "";
+    internal string? SelectedTemplate { get; set; }
+
     /// <summary>The scene file being edited, or null for one that has not been saved.</summary>
     internal string? Current { get; private set; }
 
@@ -64,6 +70,9 @@ internal sealed partial class SceneEditor
 
     /// <summary>Names of the scene files in the project folder.</summary>
     internal string[] SavedScenes => _scenes.SceneFiles;
+
+    /// <summary>Names of the entity templates in the project folder.</summary>
+    internal string[] Templates => _scenes.EntityFiles;
 
     /// <summary>Names of the textures in the game's content project.</summary>
     internal string[] Textures => ProjectPaths.ProjectDirectory is { } project
@@ -98,19 +107,114 @@ internal sealed partial class SceneEditor
     {
         try
         {
-            var entity = new RenderEntity
+            Place(new RenderEntity
             {
                 DebugName = Path.GetFileName(texture),
-                Texture = _scenes.Game.Content.Load<Texture2D>(texture),
-                Position = _scenes.EditorScene.Camera.Position
-            };
-            Canvas.AddWorld(entity);
-            EditorSelection.Select(entity);
+                Texture = _scenes.Game.Content.Load<Texture2D>(texture)
+            });
         }
         catch (ContentLoadException error)
         {
             Report($"Could not load the texture \"{texture}\": {error.Message}");
         }
+    }
+
+    /// <summary>Adds a copy of a template to the middle of the view, and selects it.</summary>
+    internal void AddTemplate(string name)
+    {
+        if (_scenes.EntityFilesFolder is not { } folder)
+        {
+            Report(NoProject);
+            return;
+        }
+
+        RenderEntity entity;
+        _warnings.Clear();
+        try { entity = Serializer.ToRuntime(EntitySerializer.DeserializeEntity(File.ReadAllText(TemplateFile(folder, name)))); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Report($"Could not load the template \"{name}\": {error.Message}");
+            return;
+        }
+        var incomplete = _warnings.Count > 0;
+        LogWarnings();
+        Place(entity);
+        TemplateName = name;
+        Report(incomplete ? $"Added \"{name}\", but parts of it are missing (see the console)." : $"Added a copy of \"{name}\".");
+    }
+
+    /// <summary>Saves the selected entity and its children as the template <see cref="TemplateName"/>.</summary>
+    internal void SaveSelectionAsTemplate()
+    {
+        if (EditorSelection.Find(Canvas) is { } entity) SaveTemplate(() => Serializer.ToData(entity));
+        else Report("Select an entity on the canvas to save it as a template.");
+    }
+
+    /// <summary>
+    /// Saves everything on the canvas as the template <see cref="TemplateName"/>. Several
+    /// entities become the children of one container, keeping their positions to each other.
+    /// </summary>
+    internal void SaveCanvasAsTemplate()
+    {
+        var roots = Canvas.WorldRoots;
+        if (roots.Count == 0) Report("The canvas is empty. Add entities to save them as a template.");
+        else if (roots.Count == 1) SaveTemplate(() => Serializer.ToData(roots[0]));
+        else SaveTemplate(() => Group(roots));
+    }
+
+    // The container sits in the middle of its entities, so copies are placed by their center.
+    private EntityData Group(IReadOnlyList<RenderEntity> entities)
+    {
+        var bounds = entities.Select(EntityHighlight.Bounds).ToArray();
+        var center = Vector2.Round(new Vector2(
+            bounds.Min(b => b.X) + bounds.Max(b => b.X + b.Width),
+            bounds.Min(b => b.Y) + bounds.Max(b => b.Y + b.Height)) / 2f);
+        return new EntityData
+        {
+            Children = entities.Select(Serializer.ToData)
+                .Select(data => data with { Position = data.Position - center }).ToList()
+        };
+    }
+
+    private void SaveTemplate(Func<EntityData> getData)
+    {
+        var name = TemplateName.Trim();
+        if (_scenes.EntityFilesFolder is not { } folder) Report(NoProject);
+        else if (!IsValidName(name)) Report(NameRule);
+        else if (Templates.FirstOrDefault(t => string.Equals(t, name, StringComparison.OrdinalIgnoreCase)) is { } existing)
+            Question = new PendingQuestion($"Replace the template \"{existing}\"?",
+                "Copies already placed in scenes do not change.", "Replace", () => SaveTemplateFile(folder, existing, getData));
+        else SaveTemplateFile(folder, name, getData);
+    }
+
+    private void SaveTemplateFile(string folder, string name, Func<EntityData> getData)
+    {
+        try
+        {
+            _warnings.Clear();
+            // Each copy gets its own position and IDs.
+            var data = WithoutIds(getData()) with { Name = name, Position = Vector2.Zero };
+            var dropped = _warnings.Count > 0;
+            LogWarnings();
+            WriteFile(TemplateFile(folder, name), EntitySerializer.Serialize(data));
+            TemplateName = SelectedTemplate = name;
+            Report(SavedMessage($"the template \"{name}\"", dropped));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Report($"Could not save the template \"{name}\": {error.Message}");
+        }
+    }
+
+    // An empty ID means "generate one on load".
+    private static EntityData WithoutIds(EntityData data) =>
+        data with { Id = Guid.Empty, Children = data.Children.Select(WithoutIds).ToList() };
+
+    private void Place(RenderEntity entity)
+    {
+        entity.Position = _scenes.EditorScene.Camera.Position;
+        Canvas.AddWorld(entity);
+        EditorSelection.Select(entity);
     }
 
     internal void New() => AskToDiscard("Start a new scene?", "Discard and start new", () =>
@@ -156,7 +260,7 @@ internal sealed partial class SceneEditor
         }
         if (!IsValidName(name))
         {
-            Report("Use a name that starts with a letter and has only letters, digits and _.");
+            Report(NameRule);
             return;
         }
 
@@ -182,17 +286,13 @@ internal sealed partial class SceneEditor
             var json = EntitySerializer.Serialize(Serializer.ToData(name, Canvas));
             var dropped = _warnings.Count > 0;
             LogWarnings();
-            Directory.CreateDirectory(folder);
-            // Replace the file in one step, so a failed write cannot damage the saved scene.
-            var temporary = file + ".tmp";
-            File.WriteAllText(temporary, json);
-            File.Move(temporary, file, overwrite: true);
+            WriteFile(file, json);
 
             Current = Name = SelectedScene = name;
             _incomplete = false;
             _baseline = Snapshot();
             _scenes.SceneFileSaved(name, isNew);
-            var message = $"Saved \"{name}\"{(dropped ? ", but not everything could be stored (see the console)" : "")}.";
+            var message = SavedMessage($"\"{name}\"", dropped);
             // The scene is safely stored by now; a stub problem is reported without hiding that.
             string? stub;
             try { stub = WriteScript(name, isNew); }
@@ -208,7 +308,20 @@ internal sealed partial class SceneEditor
         }
     }
 
-    private const string NoProject = "The game's project folder was not found, so scenes cannot be saved or loaded.";
+    private const string NoProject = "The game's project folder was not found, so nothing can be saved or loaded.";
+    private const string NameRule = "Use a name that starts with a letter and has only letters, digits and _.";
+
+    private static string SavedMessage(string what, bool dropped) =>
+        $"Saved {what}{(dropped ? ", but not everything could be stored (see the console)" : "")}.";
+
+    /// <summary>Replaces the file in one step, so a failed write cannot damage the saved one.</summary>
+    private static void WriteFile(string file, string contents)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var temporary = file + ".tmp";
+        File.WriteAllText(temporary, contents);
+        File.Move(temporary, file, overwrite: true);
+    }
 
     /// <summary>Writes the scene's class unless one exists. Returns what to tell the user, or null for nothing.</summary>
     private string? WriteScript(string name, bool isNewScene)
@@ -289,6 +402,8 @@ internal sealed partial class SceneEditor
     }
 
     private static string FileFor(string folder, string name) => Path.Combine(folder, name + SceneManager.SceneFileExtension);
+
+    private static string TemplateFile(string folder, string name) => Path.Combine(folder, name + SceneManager.EntityFileExtension);
 
     // The name becomes a file name and part of a class name.
     private static bool IsValidName(string name) =>

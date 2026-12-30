@@ -4,8 +4,8 @@ using mgcore.Scenes;
 namespace mgcore.Inspection;
 
 /// <summary>
-/// Edits the active scene in the viewport, and creates, saves and loads scene files. Available
-/// in every game that uses a <see cref="SceneManager"/>.
+/// Edits the active scene in the viewport, and creates, saves and loads scene files and entity
+/// templates. Available in every game that uses a <see cref="SceneManager"/>.
 /// </summary>
 [DebugWindow("Scene editor", Dynamic = true)]
 public sealed class SceneEditorWindow : IDebugWindow
@@ -59,14 +59,36 @@ public sealed class SceneEditorWindow : IDebugWindow
         if (editor.SelectedScene is { } selected && saved.Contains(selected))
             ui.Button("load", $"Load {selected}", () => editor.Load(selected));
 
+        ui.Separator("entities-line");
+        BuildEntities(ui, editor);
+
+        if (editor.Question is { } question)
+            ui.ConfirmDialog("question", question.Text, question.Detail, question.ConfirmText, editor.Confirm, editor.Cancel);
+    }
+
+    private static void BuildEntities(DebugWindowBuilder ui, SceneEditor editor)
+    {
+        ui.Label("entities-title", "Entities", fontSize: 16, color: Heading);
+        var templates = editor.Templates;
+        ui.Select("templates", "Add copy of template", templates, templates.IndexOf(editor.SelectedTemplate ?? ""),
+            index => editor.SelectedTemplate = templates[index]);
+        if (editor.SelectedTemplate is { } template && templates.Contains(template))
+            ui.Button("add-template", $"Add {template}", () => editor.AddTemplate(template));
+
         var textures = editor.Textures;
         ui.Select("textures", "Add entity with texture", textures, textures.IndexOf(editor.SelectedTexture ?? ""),
             index => editor.SelectedTexture = textures[index]);
         if (editor.SelectedTexture is { } texture && textures.Contains(texture))
             ui.Button("add", $"Add {texture}", () => editor.AddEntity(texture));
 
-        if (editor.Question is { } question)
-            ui.ConfirmDialog("question", question.Text, question.Detail, question.ConfirmText, editor.Confirm, editor.Cancel);
+        ui.TextInput("template-name", "Template name", editor.TemplateName, text => editor.TemplateName = text,
+            placeholder: "Tree", maxLength: SceneEditor.MaxNameLength);
+        ui.Row("save-template-row", row =>
+        {
+            row.Button("save-canvas-template", "Save canvas as template", editor.SaveCanvasAsTemplate);
+            row.Button("save-template", "Save selection as template", editor.SaveSelectionAsTemplate);
+        });
+        ui.Label("template-help", "Save canvas keeps everything on it as one entity; save selection keeps only the selected one.", fontSize: 12);
     }
 
     private static void BuildViewport(DebugWindowBuilder ui, ViewportEditor editor)
@@ -84,7 +106,7 @@ public sealed class SceneEditorWindow : IDebugWindow
             if (!editor.DeleteSelected())
                 Console.WriteLine("[Viewport editor] Turn on edit mode and select something in this scene to delete it.");
         });
-        ui.Label("select", "Click: select. Drag: move.", fontSize: 12);
+        ui.Label("select", "Click: select (a group as a whole). Drag: move. Ctrl + click or drag: one part of a group.", fontSize: 12);
         ui.Label("shift", "Shift + drag: move the current selection from anywhere.", fontSize: 12);
         ui.Label("delete", "Delete key (click the viewport first) or button: remove the selection and its children. There is no undo.", fontSize: 12);
         ui.Label("view", "Middle drag: pan. Wheel: zoom. Leaving edit mode restores the game's view.", fontSize: 12);
